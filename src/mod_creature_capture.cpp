@@ -2563,17 +2563,17 @@ static void DeserializeSpells(std::string const& str, uint32* spells)
     }
 }
 
-// Populate initial spells from creature template and SmartAI combat scripts.
+// Collect a creature's own spells from its template and SmartAI combat scripts.
 // Pass a live Creature* to enable difficulty-aware template selection and
 // spell ID resolution (e.g. heroic variants); pass nullptr to use the base
 // template only (e.g. GM commands where no live creature is available).
-static void PopulateDefaultSpells(uint32 creatureEntry, uint32* spells, Creature* creature = nullptr)
+static std::vector<uint32> GetDefaultSpells(uint32 creatureEntry, Creature* creature)
 {
-    memset(spells, 0, sizeof(uint32) * MAX_GUARDIAN_SPELLS);
+    std::vector<uint32> defaults;
 
     CreatureTemplate const* baseCt = sObjectMgr->GetCreatureTemplate(creatureEntry);
     if (!baseCt)
-        return;
+        return defaults;
 
     CreatureTemplate const* diffCt = creature ? creature->GetCreatureTemplate() : baseCt;
 
@@ -2612,16 +2612,57 @@ static void PopulateDefaultSpells(uint32 creatureEntry, uint32* spells, Creature
         } while (result->NextRow());
     }
 
-    // Resolve to difficulty-appropriate spell IDs and fill slots
-    uint32 slot = 0;
+    // Resolve to difficulty-appropriate spell IDs
     for (uint32 spellId : spellSet)
     {
-        if (slot >= MAX_GUARDIAN_SPELLS)
-            break;
         uint32 resolved = creature ? sSpellMgr->GetSpellIdForDifficulty(spellId, creature) : spellId;
-        if (sSpellMgr->GetSpellInfo(resolved))
-            spells[slot++] = resolved;
+        if (sSpellMgr->GetSpellInfo(resolved)
+            && std::find(defaults.begin(), defaults.end(), resolved) == defaults.end())
+            defaults.push_back(resolved);
     }
+
+    return defaults;
+}
+
+// Builds the spell list for a newly captured guardian: spells preserved in the slot
+// keep their positions, and the creature's own spells fill the remaining empty slots.
+// Default spells that do not fit are reported to the player.
+static void BuildCaptureSpells(Player* player, GuardianSlotData const& slotData, uint32 creatureEntry,
+    Creature* creature, uint32* spells)
+{
+    memcpy(spells, slotData.spellSlots, sizeof(uint32) * MAX_GUARDIAN_SPELLS);
+
+    std::vector<uint32> dropped;
+    uint32 nextSlot = 0;
+    for (uint32 spellId : GetDefaultSpells(creatureEntry, creature))
+    {
+        if (std::find(spells, spells + MAX_GUARDIAN_SPELLS, spellId) != spells + MAX_GUARDIAN_SPELLS)
+            continue;
+
+        while (nextSlot < MAX_GUARDIAN_SPELLS && spells[nextSlot] != 0)
+            ++nextSlot;
+
+        if (nextSlot < MAX_GUARDIAN_SPELLS)
+            spells[nextSlot++] = spellId;
+        else
+            dropped.push_back(spellId);
+    }
+
+    if (dropped.empty())
+        return;
+
+    std::ostringstream ss;
+    for (size_t i = 0; i < dropped.size(); ++i)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(dropped[i]);
+        if (i)
+            ss << ", ";
+
+        ss << (spellInfo ? spellInfo->SpellName[0] : "Unknown") << " (" << dropped[i] << ")";
+    }
+
+    ChatHandler(player->GetSession()).PSendSysMessage(
+        "|cffff6600[Capture]|r No free spell slots for: {}", ss.str());
 }
 
 // ============================================================================
@@ -3512,10 +3553,7 @@ static void DoCapture(Player* player, Creature* target, uint8 slotIndex)
     CapturedGuardianData* data = player->CustomData.GetDefault<CapturedGuardianData>("CapturedGuardian");
     GuardianSlotData& s = data->slots[slotIndex];
     uint32 spells[MAX_GUARDIAN_SPELLS];
-    if (s.HasPreservedProgress())
-        memcpy(spells, s.spellSlots, sizeof(spells));
-    else
-        PopulateDefaultSpells(entry, spells, target);
+    BuildCaptureSpells(player, s, entry, target, spells);
 
     target->DespawnOrUnsummon();
 
@@ -3536,8 +3574,7 @@ static void DoCapture(Player* player, Creature* target, uint8 slotIndex)
     s.archetype         = ARCHETYPE_DPS;
     s.displayId         = capturedDisplayId;
     s.equipmentId       = capturedEquipmentId;
-    if (!s.HasPreservedProgress())
-        memcpy(s.spellSlots, spells, sizeof(spells));
+    memcpy(s.spellSlots, spells, sizeof(spells));
 
     SaveGuardianSlotToDb(player, &s, slotIndex);
     ChatHandler(player->GetSession()).PSendSysMessage(
@@ -3666,10 +3703,7 @@ public:
         uint8 level = player->GetLevel();
         GuardianSlotData& s = data->slots[emptySlot];
         uint32 spells[MAX_GUARDIAN_SPELLS];
-        if (s.HasPreservedProgress())
-            memcpy(spells, s.spellSlots, sizeof(spells));
-        else
-            PopulateDefaultSpells(creatureEntry, spells);
+        BuildCaptureSpells(player, s, creatureEntry, nullptr, spells);
 
         TempSummon* guardian = SummonCapturedGuardian(player, creatureEntry, level, ARCHETYPE_DPS, spells,
             static_cast<uint8>(emptySlot));
@@ -3688,8 +3722,7 @@ public:
         s.archetype         = ARCHETYPE_DPS;
         s.displayId         = guardian->GetDisplayId();
         s.equipmentId       = 0;
-        if (!s.HasPreservedProgress())
-            memcpy(s.spellSlots, spells, sizeof(spells));
+        memcpy(s.spellSlots, spells, sizeof(spells));
 
         SaveGuardianSlotToDb(player, &s, static_cast<uint8>(emptySlot));
 
