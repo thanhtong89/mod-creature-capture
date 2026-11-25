@@ -641,14 +641,6 @@ local function ParseName(payload)
     guardians[slot].guardianName = name or ""
     guardians[slot].hasGuardian = true
 
-    -- Update targeting macro (outside combat only)
-    if not InCombatLockdown() then
-        local f = guardianFrames[slot]
-        if f and guardians[slot].creatureGuid then
-            f:SetAttribute("macrotext", "/targetexact " .. (name or "Guardian"))
-        end
-    end
-
     RefreshSpellbook()
     RefreshGuardianFrames()
 end
@@ -661,16 +653,6 @@ local function ParseGuid(payload)
 
     guardians[slot].creatureGuid = guidStr or nil
     guardians[slot].hasGuardian = true
-
-    -- Update targeting macro for this frame (outside combat only)
-    if not InCombatLockdown() then
-        local f = guardianFrames[slot]
-        if f then
-            local g = guardians[slot]
-            local name = g.guardianName ~= "" and g.guardianName or "Guardian"
-            f:SetAttribute("macrotext", "/targetexact " .. name)
-        end
-    end
 
     RefreshGuardianFrames()
 end
@@ -1135,14 +1117,36 @@ local function GetHealthColor(pct)
     end
 end
 
+-- Guardian frames are secure buttons (left click runs a targeting macro), so
+-- Show/Hide/SetAttribute are blocked in combat. Defer those until combat ends.
+local secureUpdatePending = false
+
+local function UpdateSecureFrame(f, shown, macrotext)
+    if InCombatLockdown() then
+        if (f:IsShown() and true or false) ~= shown or f:GetAttribute("macrotext") ~= macrotext then
+            secureUpdatePending = true
+        end
+        return
+    end
+
+    f:SetAttribute("macrotext", macrotext)
+    if shown then
+        f:Show()
+    else
+        f:Hide()
+    end
+end
+
 function RefreshGuardianFrames()
     local targetGuid = UnitGUID("target")
     for i = 0, MAX_SLOTS - 1 do
         local g = guardians[i]
         local f = guardianFrames[i]
         if g.creatureGuid then
+            local displayName = g.guardianName ~= "" and g.guardianName or "Guardian"
+
             -- Update name
-            f.nameText:SetText(g.guardianName ~= "" and g.guardianName or "Guardian")
+            f.nameText:SetText(displayName)
 
             -- Update health bar
             local maxHP = g.maxHP > 0 and g.maxHP or 1
@@ -1181,12 +1185,12 @@ function RefreshGuardianFrames()
                 f.highlight:Hide()
             end
 
-            f:Show()
+            UpdateSecureFrame(f, true, "/targetexact " .. displayName)
         else
             f.highlight:Hide()
             f.portraitSet = false
             f.portrait:Hide()
-            f:Hide()
+            UpdateSecureFrame(f, false, "")
         end
     end
 end
@@ -1199,6 +1203,7 @@ local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("CHAT_MSG_ADDON")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
     if event == "CHAT_MSG_ADDON" and arg1 == "CCAPTURE" then
@@ -1229,6 +1234,12 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
 
     elseif event == "PLAYER_TARGET_CHANGED" then
         OnTargetChanged()
+
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if secureUpdatePending then
+            secureUpdatePending = false
+            RefreshGuardianFrames()
+        end
 
     elseif event == "PLAYER_LOGIN" then
         RestorePosition(spellbook, "spellbook")
