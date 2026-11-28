@@ -1000,7 +1000,12 @@ public:
         if (!summon || !_owner)
             return;
 
-        summon->SetOwnerGUID(_owner->GetGUID());
+        // Minion-type summons are registered in the guardian's control set, which requires the guardian to stay their
+        // owner: re-parenting them makes SetMinion(false) bail on despawn and leaves a dangling pointer behind.
+        // Keeping the guardian as owner also lets the core unsummon them along with it.
+        if (!summon->HasUnitTypeMask(UNIT_MASK_MINION))
+            summon->SetOwnerGUID(_owner->GetGUID());
+
         summon->SetCreatorGUID(_owner->GetGUID());
         summon->SetFaction(_owner->GetFaction());
         summon->RemoveUnitFlag(UNIT_FLAG_IMMUNE_TO_PC);
