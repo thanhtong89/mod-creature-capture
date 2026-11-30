@@ -40,6 +40,11 @@ namespace
 
     constexpr float AMPLIFIER_BONUS = 0.25f; // Exposed on the target, Fervor on the team: +25% each
     constexpr float BOSS_GATE = 0.5f;        // Signal strength against a boss whose Break is not active
+    constexpr uint32 SUPERCONDUCT_DURATION_MS = 6000;
+    constexpr uint32 HEAL_POOL_WINDOW_MS = 8000; // the Smite pool empties after this long without team healing
+    constexpr float ECLIPSE_STEP = 0.1f;     // Eclipse: +10% per chain link
+    constexpr float PRISMATIC_STEP = 0.2f;   // Prismatic: +20% per distinct element consumed
+    constexpr uint8 PRISMATIC_CAP = 3;
 
     constexpr ResonanceStatus NO_STATUS = RESONANCE_STATUS_COUNT;
     constexpr ResonanceTeamStatus NO_TEAM_STATUS = RESONANCE_TEAM_STATUS_COUNT;
@@ -86,7 +91,7 @@ namespace
         { RESONANCE_SIGNAL_HOLY, ResonanceTrigger::TeamStatus, RESONANCE_TEAM_RECOVERY,
           RESONANCE_REACTION_SMITE, NO_STATUS, RESONANCE_TEAM_WARD },
         { RESONANCE_SIGNAL_HEAL, ResonanceTrigger::Chain, 2,
-          RESONANCE_REACTION_ENCORE, NO_STATUS, NO_TEAM_STATUS },
+          RESONANCE_REACTION_ENCORE, NO_STATUS, RESONANCE_TEAM_WARD },
         { RESONANCE_SIGNAL_ABSORB, ResonanceTrigger::TeamStatus, RESONANCE_TEAM_WARD,
           RESONANCE_REACTION_BULWARK, RESONANCE_STAGGER, NO_TEAM_STATUS },
     };
@@ -454,6 +459,25 @@ namespace
         return true;
     }
 
+    // Strength a reaction adds on top of the Signal multiplier. Reactions not listed do their work through an extra
+    // effect when the Signal hits instead (ResonanceReactions.cpp).
+    float ReactionFactor(ResonanceReaction reaction, uint8 chain, uint8 consumedElements)
+    {
+        switch (reaction)
+        {
+            case RESONANCE_REACTION_SHATTER:       return 1.5f; // stands in for a guaranteed crit
+            case RESONANCE_REACTION_AMBUSH:        return 1.5f;
+            case RESONANCE_REACTION_FLARE:         return 1.35f;
+            case RESONANCE_REACTION_THERMAL_SHOCK: return 1.75f;
+            case RESONANCE_REACTION_NIGHTMARE:     return 1.4f;
+            case RESONANCE_REACTION_PURGE:         return 1.2f;
+            case RESONANCE_REACTION_ECLIPSE:       return 1.0f + ECLIPSE_STEP * chain;
+            case RESONANCE_REACTION_PRISMATIC:
+                return 1.0f + PRISMATIC_STEP * std::min(consumedElements, PRISMATIC_CAP);
+            default:                               return 1.0f;
+        }
+    }
+
     // Activates a status, keeping the later expiry; returns its bit if it was not active before.
     uint32 Activate(uint32& activeUntilMs, uint32 untilMs, uint32 bit, uint32 nowMs)
     {
@@ -743,8 +767,14 @@ uint32 ResonanceTeamData::RecordTeamSpell(SpellInfo const* spellInfo, ResonanceH
     return activated;
 }
 
-uint32 ResonanceTeamData::RecordTeamHeal(ResonanceHit hit, uint32 nowMs)
+uint32 ResonanceTeamData::RecordTeamHeal(ResonanceHit hit, uint32 healed, uint32 nowMs)
 {
+    if (nowMs - TeamHealPoolMs > HEAL_POOL_WINDOW_MS)
+        TeamHealPool = 0;
+
+    TeamHealPool = uint32(std::min<uint64>(uint64(TeamHealPool) + healed, UINT32_MAX));
+    TeamHealPoolMs = nowMs;
+
     float const amount = hit == ResonanceHit::Periodic ? BUILD_PERIODIC : BUILD_DIRECT;
     if (!AddBuildup(TeamBuildup[RESONANCE_TEAM_RECOVERY], TeamLastBuildMs[RESONANCE_TEAM_RECOVERY], amount, nowMs))
         return 0;
@@ -811,6 +841,7 @@ float ResonanceTeamData::FireSignal(ResonanceRoute const& route, Unit* target, O
     if (IsBossTarget(target) && !state.IsActive(RESONANCE_BREAK, nowMs))
         multiplier *= BOSS_GATE;
 
+    uint8 consumedElements = 0;
     switch (route.triggerType)
     {
         case ResonanceTrigger::Status:
@@ -821,13 +852,30 @@ float ResonanceTeamData::FireSignal(ResonanceRoute const& route, Unit* target, O
             break;
         case ResonanceTrigger::AnyElement:
             for (uint8 i = 0; i < RESONANCE_STATUS_COUNT; ++i)
-                if (IsElementStatus(ResonanceStatus(i)))
-                    state.activeUntilMs[i] = 0;
+            {
+                if (!IsElementStatus(ResonanceStatus(i)) || !state.IsActive(ResonanceStatus(i), nowMs))
+                    continue;
 
+                state.activeUntilMs[i] = 0;
+                ++consumedElements;
+            }
             break;
         case ResonanceTrigger::Chain:
             break;
     }
+
+    uint8 const chain = ChainCount < UINT8_MAX ? ChainCount + 1 : UINT8_MAX;
+    multiplier *= ReactionFactor(route.reaction, chain, consumedElements);
+
+    uint32 storedAmount = 0;
+    if (route.reaction == RESONANCE_REACTION_SMITE)
+    {
+        storedAmount = nowMs - TeamHealPoolMs > HEAL_POOL_WINDOW_MS ? 0 : TeamHealPool;
+        TeamHealPool = 0;
+    }
+
+    if (route.reaction == RESONANCE_REACTION_SUPERCONDUCT)
+        state.superconductUntilMs = nowMs + SUPERCONDUCT_DURATION_MS;
 
     if (route.output < RESONANCE_STATUS_COUNT)
     {
@@ -838,20 +886,30 @@ float ResonanceTeamData::FireSignal(ResonanceRoute const& route, Unit* target, O
     if (route.teamOutput < RESONANCE_TEAM_STATUS_COUNT)
         TeamActiveUntilMs[route.teamOutput] = nowMs + TEAM_DURATION_MS;
 
-    if (ChainCount < UINT8_MAX)
-        ++ChainCount;
-
+    ChainCount = chain;
     ChainUntilMs = nowMs + config.windowMs;
     LastSignalCaster = casterGuid;
-    Pending = { casterGuid, spellId, multiplier, nowMs + RESONANCE_SIGNAL_HIT_WINDOW_MS };
+
+    Pending = ResonancePendingSignal();
+    Pending.casterGuid = casterGuid;
+    Pending.targetGuid = target->GetGUID();
+    Pending.spellId = spellId;
+    Pending.multiplier = multiplier;
+    Pending.untilMs = nowMs + RESONANCE_SIGNAL_HIT_WINDOW_MS;
+    Pending.reaction = route.reaction;
+    Pending.chain = chain;
+    Pending.storedAmount = storedAmount;
     LastReadyCaster.Clear();
     return multiplier;
 }
 
 float ResonanceTeamData::GetSignalMultiplier(ObjectGuid casterGuid, uint32 spellId, uint32 nowMs) const
 {
-    if (Pending.untilMs <= nowMs || Pending.spellId != spellId || Pending.casterGuid != casterGuid)
-        return 1.0f;
+    return Pending.Matches(casterGuid, spellId, nowMs) ? Pending.multiplier : 1.0f;
+}
 
-    return Pending.multiplier;
+bool ResonanceTeamData::IsSuperconducted(ObjectGuid targetGuid, uint32 nowMs) const
+{
+    ResonanceTargetState const* state = GetTarget(targetGuid);
+    return state && state->superconductUntilMs > nowMs;
 }

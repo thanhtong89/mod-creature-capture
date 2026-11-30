@@ -184,6 +184,7 @@ struct ResonanceTargetState
     std::array<uint8, RESONANCE_STATUS_COUNT>  drCount = {};
     std::array<uint32, RESONANCE_STATUS_COUNT> drResetMs = {};
     uint32 lastTouchMs = 0;
+    uint32 superconductUntilMs = 0; // Superconduct: the team's physical damage to this target is raised
 
     bool IsActive(ResonanceStatus status, uint32 nowMs) const { return activeUntilMs[status] > nowMs; }
     float GetBuildup(ResonanceStatus status, uint32 nowMs) const;
@@ -196,10 +197,23 @@ constexpr uint32 RESONANCE_SIGNAL_HIT_WINDOW_MS = 4000;
 struct ResonancePendingSignal
 {
     ObjectGuid casterGuid;
+    ObjectGuid targetGuid;
     uint32 spellId = 0;
     float  multiplier = 1.0f;
     uint32 untilMs = 0;
+    ResonanceReaction reaction = RESONANCE_REACTION_COUNT;
+    uint8  chain = 0;          // link number of this Signal in its chain
+    uint32 storedAmount = 0;   // Smite: team healing taken from the heal pool when the Signal fired
+    bool   firstHitDone = false;
+
+    bool Matches(ObjectGuid caster, uint32 spell, uint32 nowMs) const
+    {
+        return untilMs > nowMs && spellId == spell && casterGuid == caster;
+    }
 };
+
+// Superconduct: the team's physical damage to the target is multiplied by this while it lasts.
+constexpr float RESONANCE_SUPERCONDUCT_FACTOR = 1.2f;
 
 // One per team, stored on the team owner's CustomData.
 class ResonanceTeamData : public DataMap::Base
@@ -209,6 +223,9 @@ public:
     std::array<float, RESONANCE_TEAM_STATUS_COUNT>  TeamBuildup = {};
     std::array<uint32, RESONANCE_TEAM_STATUS_COUNT> TeamLastBuildMs = {};
     std::array<uint32, RESONANCE_TEAM_STATUS_COUNT> TeamActiveUntilMs = {};
+    // Healing the team did recently, which Smite converts into damage
+    uint32 TeamHealPool = 0;
+    uint32 TeamHealPoolMs = 0;
 
     // Signal chain: links fired so far, and when the chain breaks if no Signal follows.
     uint8  ChainCount = 0;
@@ -228,8 +245,8 @@ public:
     uint32 RecordHostileMelee(Unit* target, uint32 nowMs);
     // A team's spell reached a team member.
     uint32 RecordTeamSpell(SpellInfo const* spellInfo, ResonanceHit hit, uint32 nowMs);
-    // A team member was healed by the team.
-    uint32 RecordTeamHeal(ResonanceHit hit, uint32 nowMs);
+    // A team member was healed by the team for this much.
+    uint32 RecordTeamHeal(ResonanceHit hit, uint32 healed, uint32 nowMs);
 
     ResonanceTargetState const* GetTarget(ObjectGuid guid) const;
     bool IsTeamActive(ResonanceTeamStatus status, uint32 nowMs) const { return TeamActiveUntilMs[status] > nowMs; }
@@ -243,6 +260,8 @@ public:
     float FireSignal(ResonanceRoute const& route, Unit* target, ObjectGuid casterGuid, uint32 spellId, uint32 nowMs);
     // Multiplier for a hit by the caster with this spell: the pending Signal's, or 1.
     float GetSignalMultiplier(ObjectGuid casterGuid, uint32 spellId, uint32 nowMs) const;
+    // True while Superconduct raises the team's physical damage to the target.
+    bool IsSuperconducted(ObjectGuid targetGuid, uint32 nowMs) const;
 
     // Drops targets nobody has touched recently; every status on them has expired by then.
     void Prune(uint32 nowMs);

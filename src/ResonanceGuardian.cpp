@@ -13,6 +13,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Resonance.h"
+#include "ResonanceGuardian.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellAuraEffects.h"
@@ -27,57 +28,59 @@
 #include <optional>
 #include <sstream>
 
+constexpr char RESONANCE_DATA_KEY[] = "CaptureResonance";
+
+Player* GetResonanceGuardianSideOwner(Unit* unit)
+{
+    if (!unit)
+        return nullptr;
+
+    if (Player* owner = GetCapturedGuardianOwner(unit))
+        return owner;
+
+    if (TempSummon* summon = unit->ToTempSummon())
+        return GetCapturedGuardianOwner(summon->GetSummonerUnit());
+
+    return nullptr;
+}
+
+Player* ResolveResonanceTeam(Unit* unit)
+{
+    if (!unit || !GetResonanceConfig().enabled)
+        return nullptr;
+
+    if (Player* owner = GetResonanceGuardianSideOwner(unit))
+        return owner;
+
+    if (!GetResonanceConfig().ownerSpellsCount)
+        return nullptr;
+
+    // The owner and the owner's own pets and totems
+    Player* player = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
+    return player && HasActiveCapturedGuardian(player) ? player : nullptr;
+}
+
+bool IsResonanceTeamMember(Player* owner, Unit* unit)
+{
+    return unit && (unit->GetCharmerOrOwnerPlayerOrPlayerItself() == owner
+        || GetResonanceGuardianSideOwner(unit) == owner);
+}
+
+bool IsResonanceEnemy(Player* owner, Unit* target)
+{
+    return target && target->IsCreature() && target->IsAlive() && !target->IsControlledByPlayer()
+        && !owner->IsFriendlyTo(target);
+}
+
+ResonanceTeamData* GetResonanceTeamData(Player* owner)
+{
+    return owner->CustomData.GetDefault<ResonanceTeamData>(RESONANCE_DATA_KEY);
+}
+
 namespace
 {
-    constexpr char RESONANCE_DATA_KEY[] = "CaptureResonance";
     constexpr char RESONANCE_TAG[] = "|cff66ccff[Resonance]|r";
     constexpr uint32 READY_REPEAT_MS = 10000; // the same guardian and reaction is announced again after this long
-
-    // Owner of a captured guardian, or of a creature a captured guardian summoned.
-    Player* GetGuardianSideOwner(Unit* unit)
-    {
-        if (Player* owner = GetCapturedGuardianOwner(unit))
-            return owner;
-
-        if (TempSummon* summon = unit->ToTempSummon())
-            return GetCapturedGuardianOwner(summon->GetSummonerUnit());
-
-        return nullptr;
-    }
-
-    // The player whose team builds resonance from this unit's actions.
-    Player* ResolveTeamSource(Unit* unit)
-    {
-        if (!unit || !GetResonanceConfig().enabled)
-            return nullptr;
-
-        if (Player* owner = GetGuardianSideOwner(unit))
-            return owner;
-
-        if (!GetResonanceConfig().ownerSpellsCount)
-            return nullptr;
-
-        // The owner and the owner's own pets and totems
-        Player* player = unit->GetCharmerOrOwnerPlayerOrPlayerItself();
-        return player && HasActiveCapturedGuardian(player) ? player : nullptr;
-    }
-
-    bool IsTeamMember(Player* owner, Unit* unit)
-    {
-        return unit && (unit->GetCharmerOrOwnerPlayerOrPlayerItself() == owner || GetGuardianSideOwner(unit) == owner);
-    }
-
-    // Statuses are tracked on non-player-controlled creatures only (no PvP for now).
-    bool IsResonanceEnemy(Player* owner, Unit* target)
-    {
-        return target && target->IsCreature() && target->IsAlive() && !target->IsControlledByPlayer()
-            && !owner->IsFriendlyTo(target);
-    }
-
-    ResonanceTeamData* GetTeamData(Player* owner)
-    {
-        return owner->CustomData.GetDefault<ResonanceTeamData>(RESONANCE_DATA_KEY);
-    }
 
     // The enemy a Signal fires at: the owner's selection, else the owner's victim, else a guardian's victim.
     Unit* ResolveSignalTarget(Player* owner, std::vector<CapturedGuardianSignal> const& signals)
@@ -196,7 +199,7 @@ namespace
             return;
         }
 
-        ResonanceTeamData* data = GetTeamData(owner);
+        ResonanceTeamData* data = GetResonanceTeamData(owner);
         std::optional<SignalChoice> choice = FindSignal(owner, *data, signals, target, nowMs);
         if (!choice)
         {
@@ -280,12 +283,12 @@ namespace
         if (!spellInfo)
             return;
 
-        Player* owner = ResolveTeamSource(attacker);
+        Player* owner = ResolveResonanceTeam(attacker);
         if (!owner || !IsResonanceEnemy(owner, target))
             return;
 
         uint32 const nowMs = ResonanceNowMs();
-        ResonanceTeamData* data = GetTeamData(owner);
+        ResonanceTeamData* data = GetResonanceTeamData(owner);
         if (data->RecordHostileSpell(target, spellInfo, hit, nowMs))
             AnnounceSignalReady(owner, *data, target, nowMs);
     }
@@ -297,18 +300,62 @@ namespace
             AnnounceSignalReady(owner, data, target, nowMs);
     }
 
-    // Multiplier for a hit by this caster with this spell: a pending Signal's, or 1.
-    float SignalMultiplier(Unit* caster, SpellInfo const* spellInfo)
+    // The pending Signal of the caster's team if this hit is one of its hits, else nullptr.
+    ResonancePendingSignal* FindPendingSignal(Unit* caster, SpellInfo const* spellInfo, Player*& owner)
     {
-        if (!caster || !spellInfo)
-            return 1.0f;
+        if (!caster || !spellInfo || IsResolvingResonanceReaction())
+            return nullptr;
 
-        Player* owner = GetGuardianSideOwner(caster);
+        owner = GetResonanceGuardianSideOwner(caster);
+        ResonanceTeamData* data = owner ? owner->CustomData.Get<ResonanceTeamData>(RESONANCE_DATA_KEY) : nullptr;
+        if (!data || !data->Pending.Matches(caster->GetGUID(), spellInfo->Id, ResonanceNowMs()))
+            return nullptr;
+
+        return &data->Pending;
+    }
+
+    // Starts the reaction on the Signal's first hit. Hostile reactions wait for the hit on their target.
+    void ResolveFirstHit(Player* owner, Unit* caster, Unit* hitUnit, ResonancePendingSignal& pending, uint32 amount,
+        bool anyTarget)
+    {
+        if (pending.firstHitDone || (!anyTarget && hitUnit->GetGUID() != pending.targetGuid))
+            return;
+
+        pending.firstHitDone = true;
+        QueueResonanceReaction(owner, caster, pending, amount);
+    }
+
+    // Applies a pending Signal's multiplier and hit-time reaction to a damage hit.
+    template <typename T>
+    void ApplySignalToDamage(Unit* attacker, Unit* target, T& damage, SpellInfo const* spellInfo)
+    {
+        Player* owner = nullptr;
+        ResonancePendingSignal* pending = FindPendingSignal(attacker, spellInfo, owner);
+        if (!pending)
+            return;
+
+        int32 scaled = int32(std::min<float>(damage * pending->multiplier, float(INT32_MAX)));
+        scaled = AdjustResonanceSignalDamage(*pending, attacker, target, scaled, spellInfo);
+        damage = T(std::max(scaled, 0));
+        ResolveFirstHit(owner, attacker, target, *pending, uint32(damage), false);
+    }
+
+    // Superconduct: the team's physical damage to the target is raised.
+    template <typename T>
+    void ApplySuperconduct(Unit* attacker, Unit* target, T& damage, bool physical)
+    {
+        if (!physical)
+            return;
+
+        Player* owner = ResolveResonanceTeam(attacker);
         ResonanceTeamData const* data = owner ? owner->CustomData.Get<ResonanceTeamData>(RESONANCE_DATA_KEY) : nullptr;
-        if (!data)
-            return 1.0f;
+        if (data && data->IsSuperconducted(target->GetGUID(), ResonanceNowMs()))
+            damage = T(damage * RESONANCE_SUPERCONDUCT_FACTOR);
+    }
 
-        return data->GetSignalMultiplier(caster->GetGUID(), spellInfo->Id, ResonanceNowMs());
+    bool IsPhysical(SpellInfo const* spellInfo)
+    {
+        return spellInfo && (spellInfo->GetSchoolMask() & SPELL_SCHOOL_MASK_NORMAL);
     }
 
     std::string FormatStatus(char const* name, float buildup, uint32 activeUntilMs, uint32 nowMs)
@@ -336,7 +383,8 @@ public:
         if (damage <= 0)
             return;
 
-        damage = int32(damage * SignalMultiplier(attacker, spellInfo));
+        ApplySignalToDamage(attacker, target, damage, spellInfo);
+        ApplySuperconduct(attacker, target, damage, IsPhysical(spellInfo));
         RecordHostile(attacker, target, spellInfo, ResonanceHit::Direct);
     }
 
@@ -347,7 +395,8 @@ public:
         if (!damage)
             return;
 
-        damage = uint32(damage * SignalMultiplier(attacker, spellInfo));
+        ApplySignalToDamage(attacker, target, damage, spellInfo);
+        ApplySuperconduct(attacker, target, damage, IsPhysical(spellInfo));
         RecordHostile(attacker, target, spellInfo, ResonanceHit::Periodic);
     }
 
@@ -357,12 +406,14 @@ public:
         if (!damage)
             return;
 
-        Player* owner = ResolveTeamSource(attacker);
+        ApplySuperconduct(attacker, target, damage, true);
+
+        Player* owner = ResolveResonanceTeam(attacker);
         if (!owner || !IsResonanceEnemy(owner, target))
             return;
 
         uint32 const nowMs = ResonanceNowMs();
-        ResonanceTeamData* data = GetTeamData(owner);
+        ResonanceTeamData* data = GetResonanceTeamData(owner);
         if (data->RecordHostileMelee(target, nowMs))
             AnnounceSignalReady(owner, *data, target, nowMs);
     }
@@ -374,21 +425,33 @@ public:
             return;
 
         // Only the healer can match a pending Signal, so trying both is safe
-        float const multiplier = SignalMultiplier(first, spellInfo);
-        heal = uint32(heal * (multiplier != 1.0f ? multiplier : SignalMultiplier(second, spellInfo)));
+        Player* signalOwner = nullptr;
+        Unit* healer = first;
+        ResonancePendingSignal* pending = FindPendingSignal(first, spellInfo, signalOwner);
+        if (!pending)
+        {
+            healer = second;
+            pending = FindPendingSignal(second, spellInfo, signalOwner);
+        }
 
-        Player* owner = ResolveTeamSource(first);
+        if (pending)
+        {
+            heal = uint32(std::min<float>(heal * pending->multiplier, float(UINT32_MAX)));
+            ResolveFirstHit(signalOwner, healer, healer == first ? second : first, *pending, heal, true);
+        }
+
+        Player* owner = ResolveResonanceTeam(first);
         if (!owner)
-            owner = ResolveTeamSource(second);
+            owner = ResolveResonanceTeam(second);
 
-        if (!owner || !IsTeamMember(owner, first) || !IsTeamMember(owner, second))
+        if (!owner || !IsResonanceTeamMember(owner, first) || !IsResonanceTeamMember(owner, second))
             return;
 
         bool const periodic = !spellInfo->HasEffect(SPELL_EFFECT_HEAL)
             && (spellInfo->HasAura(SPELL_AURA_PERIODIC_HEAL) || spellInfo->HasAura(SPELL_AURA_OBS_MOD_HEALTH));
         uint32 const nowMs = ResonanceNowMs();
-        ResonanceTeamData* data = GetTeamData(owner);
-        if (data->RecordTeamHeal(periodic ? ResonanceHit::Periodic : ResonanceHit::Direct, nowMs))
+        ResonanceTeamData* data = GetResonanceTeamData(owner);
+        if (data->RecordTeamHeal(periodic ? ResonanceHit::Periodic : ResonanceHit::Direct, heal, nowMs))
             AnnounceAfterTeamStatus(owner, *data, nowMs);
     }
 
@@ -399,24 +462,37 @@ public:
             return;
 
         // An absorb Signal's shield is scaled once it exists
-        float const multiplier = SignalMultiplier(aura->GetCaster(), spellInfo);
-        for (uint8 i = 0; multiplier != 1.0f && i < MAX_SPELL_EFFECTS; ++i)
-            if (AuraEffect* effect = aura->GetEffect(i); effect && effect->GetAuraType() == SPELL_AURA_SCHOOL_ABSORB)
-                effect->ChangeAmount(int32(effect->GetAmount() * multiplier));
+        Player* signalOwner = nullptr;
+        if (ResonancePendingSignal* pending = FindPendingSignal(aura->GetCaster(), spellInfo, signalOwner))
+        {
+            uint32 absorbed = 0;
+            for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            {
+                AuraEffect* effect = aura->GetEffect(i);
+                if (!effect || effect->GetAuraType() != SPELL_AURA_SCHOOL_ABSORB)
+                    continue;
 
-        Player* owner = ResolveTeamSource(aura->GetCaster());
+                effect->ChangeAmount(int32(effect->GetAmount() * pending->multiplier));
+                absorbed += uint32(std::max(effect->GetAmount(), 0));
+            }
+
+            if (absorbed)
+                ResolveFirstHit(signalOwner, aura->GetCaster(), unit, *pending, absorbed, true);
+        }
+
+        Player* owner = ResolveResonanceTeam(aura->GetCaster());
         if (!owner)
             return;
 
         uint32 const nowMs = ResonanceNowMs();
-        ResonanceTeamData* data = GetTeamData(owner);
+        ResonanceTeamData* data = GetResonanceTeamData(owner);
         if (IsResonanceEnemy(owner, unit))
         {
             if (data->RecordHostileSpell(unit, spellInfo, ResonanceHit::AuraApplied, nowMs))
                 AnnounceSignalReady(owner, *data, unit, nowMs);
         }
         // Permanent auras (totem and paladin auras) would hold team statuses up forever
-        else if (aura->GetMaxDuration() > 0 && IsTeamMember(owner, unit))
+        else if (aura->GetMaxDuration() > 0 && IsResonanceTeamMember(owner, unit))
         {
             if (data->RecordTeamSpell(spellInfo, ResonanceHit::AuraApplied, nowMs))
                 AnnounceAfterTeamStatus(owner, *data, nowMs);
@@ -437,18 +513,18 @@ public:
             return;
 
         Unit* target = spell->m_targets.GetUnitTarget();
-        Player* owner = ResolveTeamSource(caster);
+        Player* owner = ResolveResonanceTeam(caster);
         if (!target || !owner)
             return;
 
         uint32 const nowMs = ResonanceNowMs();
-        ResonanceTeamData* data = GetTeamData(owner);
+        ResonanceTeamData* data = GetResonanceTeamData(owner);
         if (IsResonanceEnemy(owner, target))
         {
             if (data->RecordHostileSpell(target, spellInfo, ResonanceHit::Cast, nowMs))
                 AnnounceSignalReady(owner, *data, target, nowMs);
         }
-        else if (IsTeamMember(owner, target))
+        else if (IsResonanceTeamMember(owner, target))
         {
             if (data->RecordTeamSpell(spellInfo, ResonanceHit::Cast, nowMs))
                 AnnounceAfterTeamStatus(owner, *data, nowMs);

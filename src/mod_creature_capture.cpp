@@ -5202,6 +5202,17 @@ bool HasActiveCapturedGuardian(Player* player)
     return false;
 }
 
+std::vector<ObjectGuid> GetSummonedCapturedGuardians(Player* player)
+{
+    std::vector<ObjectGuid> guids;
+    if (CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian"))
+        for (GuardianSlotData const& slot : data->slots)
+            if (slot.IsActive())
+                guids.push_back(slot.guardianGuid);
+
+    return guids;
+}
+
 std::vector<CapturedGuardianSignal> GetCapturedGuardianSignals(Player* player)
 {
     std::vector<CapturedGuardianSignal> signals;

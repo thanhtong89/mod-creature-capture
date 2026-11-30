@@ -101,6 +101,46 @@ Edit `mod_creature_capture.conf` to customize the module:
 5. Your guardian **fights with you**, using its original abilities
 6. Guardian **persists** across logouts and map changes
 
+## Resonance and Signals
+
+Your guardians' spells (and yours) build **statuses** on enemies from their school, mechanic and effects: Fire builds
+Burn, Frost and slows build Chill, stuns apply Stagger, roots Pinned, knockbacks Airborne, and so on. Heals build
+Recovery on your team, shields Ward, and haste or damage buffs Fervor. Check them with `.capture resonance`.
+
+Give each guardian a **Signal**: target it and use `.capture signal <spell slot>`. When a status that Signal reacts
+with is active you get a "Signal ready" message; press your `.capture signal` macro and that guardian steps in and
+casts it instantly at extra strength. The Signal uses up the status and leaves a new one, which another guardian's
+Signal can react with. Each link fired within the chain window makes the next one stronger, and consecutive links
+have to come from different guardians, so build a team whose Signals feed each other. Guardians never fire Signals on
+their own.
+
+| Signal | Reacts with | Reaction | Effect | Leaves |
+|---|---|---|---|---|
+| Physical | Chill | Shatter | +50% (in place of a crit) | Bleed |
+| Physical | Stagger | Crush | ignores armor | Break |
+| Physical | Distracted (taunted) | Ambush | +50% | Bleed |
+| Fire | Poison | Combust | enemies within 8 yd take 40%, Poisoned ones the full hit | Burn |
+| Fire | Bleed | Cauterize | your bleeds end; their remaining damage lands at once as fire | Burn |
+| Fire | Flux | Flare | +35% | Burn |
+| Frost | Burn | Thermal Shock | +75% | Chill |
+| Frost | Airborne | Flash Freeze | roots the target for 3s | Stagger |
+| Frost | Shock | Superconduct | target takes 20% more physical damage from your team for 6s | Exposed |
+| Nature | Chill | Conduct | arcs to the 2 nearest enemies for 50% | Shock |
+| Nature | Pinned | Overgrowth | thorns hit for 15% each second while the target stays rooted (5s) | Poison |
+| Nature | Airborne | Skybolt | a second strike for 50% | Shock |
+| Shadow | Terror | Nightmare | +40%, your fears on the target last 3s longer | Blight |
+| Shadow | Bleed | Hemorrhage | heals you for 30% of the hit | Blight |
+| Shadow | Radiance | Eclipse | +10% per chain link | Muted |
+| Arcane | Muted | Overload | enemies within 8 yd take 40% | Flux |
+| Arcane | any element | Prismatic | uses up every element; +20% per element (up to 3) | Flux |
+| Holy | Blight | Purge | +20%, heals your team for 10% of the hit | Radiance |
+| Holy | Recovery (team) | Smite | half your team's recent healing added as holy damage | Ward |
+| Heal | a chain of 2+ | Encore | heals your whole team for half the heal | Ward |
+| Absorb | Ward (team) | Bulwark | the shield bursts on the enemy for half its size | Stagger |
+
+A spell that fits several rows uses the first one listed. Exposed on the target and Fervor on your team each make a
+Signal 25% stronger; against a boss whose Break is not active a Signal does half.
+
 ## Capture Restrictions
 
 - Creature must be alive

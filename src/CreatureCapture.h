@@ -35,6 +35,8 @@ struct CapturedGuardianSignal
 Player* GetCapturedGuardianOwner(Unit const* unit);
 // True if the player has at least one captured guardian summoned.
 bool HasActiveCapturedGuardian(Player* player);
+// GUIDs of the player's summoned guardians, in slot order.
+std::vector<ObjectGuid> GetSummonedCapturedGuardians(Player* player);
 // Summoned guardians that have a Signal spell, in slot order.
 std::vector<CapturedGuardianSignal> GetCapturedGuardianSignals(Player* player);
 // Slot of the summoned guardian the player has selected, or -1.
