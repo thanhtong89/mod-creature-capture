@@ -16,6 +16,7 @@ local function NewGuardianData()
         guardianName = "",
         archetype = 0,  -- 0=DPS, 1=Tank, 2=Healer
         spellSlots = {0, 0, 0, 0, 0, 0, 0, 0},
+        signalSlot = 0,  -- spell slot (1-8) fired as the resonance Signal, 0 = none (from RSLOT)
         hasGuardian = false,
         creatureGuid = nil,  -- hex GUID string from server, matches UnitGUID format
         curHP = 0, maxHP = 1,
@@ -335,8 +336,18 @@ for i = 1, NUM_SPELL_SLOTS do
     numLabel:SetText(i)
     numLabel:SetTextColor(0.7, 0.7, 0.7, 0.5)
 
+    -- Signal marker: a star below the slot holding the guardian's Signal spell
+    local star = slotBtn:CreateTexture(nil, "OVERLAY")
+    star:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+    star:SetWidth(14)
+    star:SetHeight(14)
+    star:SetPoint("TOP", slotBtn, "BOTTOM", 0, -2)
+    star:Hide()
+    slotBtn.signalStar = star
+
     slotBtn:EnableMouse(true)
     slotBtn:RegisterForDrag("LeftButton")
+    slotBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     -- Drop ON slot: teach a spell from cursor
     slotBtn:SetScript("OnReceiveDrag", function(self)
@@ -355,8 +366,19 @@ for i = 1, NUM_SPELL_SLOTS do
         end
     end)
 
-    -- Click: teach (cursor has spell), complete swap, or enter swap mode
+    -- Right click: make this slot the guardian's Signal, or clear it if it already is (works in combat).
+    -- Left click: teach (cursor has spell), complete swap, or enter swap mode
     slotBtn:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            CancelSwapMode()
+            if selectedSlot < 0 then return end
+            local d = GetSelectedData()
+            -- The server reports empty slots and spells that cannot be a Signal in chat
+            local spellSlot = (d and d.signalSlot == i) and 0 or i
+            SendChatMessage(".capture signal " .. spellSlot .. " " .. (selectedSlot + 1), "SAY")
+            return
+        end
+
         if InCombatLockdown() then return end
         local d = GetSelectedData()
         if not d then CancelSwapMode(); return end
@@ -400,6 +422,11 @@ for i = 1, NUM_SPELL_SLOTS do
             if spellId > 0 then
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 GameTooltip:SetHyperlink("spell:" .. spellId)
+                if d.signalSlot == i then
+                    GameTooltip:AddLine("Signal spell - right-click to clear", 1, 0.82, 0)
+                else
+                    GameTooltip:AddLine("Right-click: make this the Signal", 0.6, 0.6, 0.6)
+                end
                 GameTooltip:Show()
                 xButtons[i]:Show()
             end
@@ -570,6 +597,12 @@ function RefreshSpellbook()
             btn.icon:SetTexture(nil)
             btn.icon:Hide()
             btn.emptyBg:Show()
+        end
+
+        if spellId > 0 and d.signalSlot == i then
+            btn.signalStar:Show()
+        else
+            btn.signalStar:Hide()
         end
     end
 

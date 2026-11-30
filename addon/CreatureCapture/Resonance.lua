@@ -416,7 +416,8 @@ local function ParseEntries(str)
 end
 
 local function ParseSlotInfo(payload)
-    -- RSLOT:<slot>:<signal spell>:<applies>:<team applies>:<triggers>:<team triggers>:<flags>:<leaves>:<team leaves>
+    -- RSLOT:<slot>:<signal spell>:<applies>:<team applies>:<triggers>:<team triggers>:<flags>:<leaves>:<team leaves>:
+    --       <signal spell slot 1-8, 0 = none>
     local parts = { strsplit(":", payload) }
     local slot = tonumber(parts[2])
     if not slot or slot < 0 or slot >= MAX_SLOTS then
@@ -433,6 +434,8 @@ local function ParseSlotInfo(payload)
         leaves = tonumber(parts[9]) or 0,
         teamLeaves = tonumber(parts[10]) or 0,
     }
+    guardians[slot].signalSlot = tonumber(parts[11]) or 0
+    RefreshSpellbook()
     RefreshPanel()
 end
 

@@ -53,7 +53,7 @@ Capture NPCs and turn them into guardian companions that follow you, fight along
 | `.capture dismiss` | Dismiss your current guardian |
 | `.capture info` | Display information about your captured guardian |
 | `.capture resonance` | Show your team's resonance statuses and those on your selected enemy |
-| `.capture signal <1-8>` | (Target guardian) Make the spell in that slot the guardian's Signal; `0` clears it |
+| `.capture signal <1-8> [guardian 1-4]` | Make the spell in that slot the guardian's Signal (the targeted guardian, or the given guardian slot); `0` clears it. In the addon's guardian spellbook, right-click a spell instead |
 | `.capture signal` | Fire the Signal that is ready against your selected enemy, or the one your team is fighting (bind it to a macro) |
 
 ## Tesseract Item
@@ -107,7 +107,8 @@ Your guardians' spells (and yours) build **statuses** on enemies from their scho
 Burn, Frost and slows build Chill, stuns apply Stagger, roots Pinned, knockbacks Airborne, and so on. Heals build
 Recovery on your team, shields Ward, and haste or damage buffs Fervor. Check them with `.capture resonance`.
 
-Give each guardian a **Signal**: target it and use `.capture signal <spell slot>`. When a status that Signal reacts
+Give each guardian a **Signal**: right-click a spell in its spellbook (a star marks the Signal; right-click it again
+to clear), or target the guardian and use `.capture signal <spell slot>`. When a status that Signal reacts
 with is active you get a "Signal ready" message; press your `.capture signal` macro and that guardian steps in and
 casts it instantly at extra strength. The Signal uses up the status and leaves a new one, which another guardian's
 Signal can react with. Each link fired within the chain window makes the next one stronger, and consecutive links

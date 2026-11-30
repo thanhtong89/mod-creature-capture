@@ -231,9 +231,23 @@ namespace
         AnnounceSignalReady(owner, *data, target, nowMs);
     }
 
-    void DesignateSignal(Player* owner, ChatHandler* handler, uint8 spellSlot)
+    // guardianSlot (1-4) names the guardian; without it the selected summoned guardian is used.
+    void DesignateSignal(Player* owner, ChatHandler* handler, uint8 spellSlot, Optional<uint8> guardianSlot)
     {
-        int8 const slot = GetSelectedCapturedGuardianSlot(owner);
+        int8 slot = -1;
+        if (guardianSlot)
+        {
+            if (*guardianSlot < 1 || !IsCapturedGuardianSlotOccupied(owner, *guardianSlot - 1))
+            {
+                handler->PSendSysMessage("{} Guardian slot {} is empty.", RESONANCE_TAG, *guardianSlot);
+                return;
+            }
+
+            slot = *guardianSlot - 1;
+        }
+        else
+            slot = GetSelectedCapturedGuardianSlot(owner);
+
         if (slot < 0)
         {
             handler->PSendSysMessage("{} Target one of your summoned guardians first.", RESONANCE_TAG);
@@ -674,9 +688,10 @@ std::string BuildResonanceSlotPayload(uint32 const* spells, uint8 spellCount, ui
         GetResonanceSpellProfile(sSpellMgr->GetSpellInfo(signalSpell)).signalKindMask);
 
     // <signal spell>:<applies>:<team applies>:<triggers>:<team triggers>:<flags 1=any element 2=chain>:<leaves>:
-    // <team leaves>
-    return Acore::StringFormat("{}:{}:{}:{}:{}:{}:{}:{}", signalSpell, applies, teamApplies, routes.triggers,
-        routes.teamTriggers, (routes.anyElement ? 1 : 0) | (routes.chain ? 2 : 0), routes.leaves, routes.teamLeaves);
+    // <team leaves>:<signal spell slot 1-8, 0 = none>
+    return Acore::StringFormat("{}:{}:{}:{}:{}:{}:{}:{}:{}", signalSpell, applies, teamApplies, routes.triggers,
+        routes.teamTriggers, (routes.anyElement ? 1 : 0) | (routes.chain ? 2 : 0), routes.leaves, routes.teamLeaves,
+        signalSpell ? signalSlot + 1 : 0);
 }
 
 bool HandleResonanceDebugCommand(ChatHandler* handler)
@@ -770,7 +785,7 @@ void GetResonanceWantedStatuses(Creature* guardian, Unit* target, uint32& teamMa
     ownMask &= ~active;
 }
 
-bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot)
+bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot, Optional<uint8> guardianSlot)
 {
     if (!GetResonanceConfig().enabled)
     {
@@ -780,7 +795,7 @@ bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlo
 
     Player* player = handler->GetSession()->GetPlayer();
     if (spellSlot)
-        DesignateSignal(player, handler, *spellSlot);
+        DesignateSignal(player, handler, *spellSlot, guardianSlot);
     else
         FireSignal(player, handler);
 

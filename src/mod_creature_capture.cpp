@@ -5315,6 +5315,12 @@ int8 GetSelectedCapturedGuardianSlot(Player* player)
     return slot >= 0 && data->slots[slot].IsActive() ? slot : -1;
 }
 
+bool IsCapturedGuardianSlotOccupied(Player* player, uint8 slot)
+{
+    CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian");
+    return data && slot < MAX_GUARDIAN_SLOTS && data->slots[slot].IsOccupied();
+}
+
 uint32 GetCapturedGuardianSpell(Player* player, uint8 slot, uint8 spellSlot)
 {
     CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian");

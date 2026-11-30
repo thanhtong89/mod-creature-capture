@@ -42,6 +42,8 @@ std::vector<ObjectGuid> GetSummonedCapturedGuardians(Player* player);
 std::vector<CapturedGuardianSignal> GetCapturedGuardianSignals(Player* player);
 // Slot of the summoned guardian the player has selected, or -1.
 int8 GetSelectedCapturedGuardianSlot(Player* player);
+// True if the guardian slot (0-3) holds a guardian, summoned or stored.
+bool IsCapturedGuardianSlotOccupied(Player* player, uint8 slot);
 // Spell in a guardian's spell slot (0-7), or 0.
 uint32 GetCapturedGuardianSpell(Player* player, uint8 slot, uint8 spellSlot);
 // Designates a spell slot (0-7) as the guardian's Signal, or clears it with GUARDIAN_NO_SIGNAL_SLOT, and saves.
@@ -56,8 +58,9 @@ bool HandleResonanceDebugCommand(ChatHandler* handler);
 // Enemy statuses (ResonanceBit sets) worth building on the target: triggers of the team's Signals that are not
 // active yet. Teammates' Signal triggers go to teamMask, the guardian's own Signal triggers to ownMask.
 void GetResonanceWantedStatuses(Creature* guardian, Unit* target, uint32& teamMask, uint32& ownMask);
-bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot);
-// Fields of the addon RSLOT message after the slot: the Signal spell and the status masks of the team chain readout.
+bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot, Optional<uint8> guardianSlot);
+// Fields of the addon RSLOT message after the slot: the Signal spell, the status masks of the team chain readout and
+// the Signal's spell slot (1-8, 0 = none).
 std::string BuildResonanceSlotPayload(uint32 const* spells, uint8 spellCount, uint8 signalSlot);
 
 #endif
