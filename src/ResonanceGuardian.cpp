@@ -612,6 +612,36 @@ bool HandleResonanceDebugCommand(ChatHandler* handler)
     return true;
 }
 
+void GetResonanceWantedStatuses(Creature* guardian, Unit* target, uint32& teamMask, uint32& ownMask)
+{
+    teamMask = 0;
+    ownMask = 0;
+
+    Player* owner = GetCapturedGuardianOwner(guardian);
+    if (!owner || !GetResonanceConfig().enabled || !IsResonanceEnemy(owner, target))
+        return;
+
+    for (CapturedGuardianSignal const& signal : GetCapturedGuardianSignals(owner))
+    {
+        uint32 const triggers = GetResonanceTriggerStatuses(
+            GetResonanceSpellProfile(sSpellMgr->GetSpellInfo(signal.spellId)).signalKindMask);
+        if (signal.guardianGuid == guardian->GetGUID())
+            ownMask |= triggers;
+        else
+            teamMask |= triggers;
+    }
+
+    // Statuses already up don't need building
+    ResonanceTeamData const* data = owner->CustomData.Get<ResonanceTeamData>(RESONANCE_DATA_KEY);
+    ResonanceTargetState const* state = data ? data->GetTarget(target->GetGUID()) : nullptr;
+    if (!state)
+        return;
+
+    uint32 const active = state->GetActiveMask(ResonanceNowMs());
+    teamMask &= ~active;
+    ownMask &= ~active;
+}
+
 bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot)
 {
     if (!GetResonanceConfig().enabled)

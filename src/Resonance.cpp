@@ -558,6 +558,22 @@ bool IsResonanceSignalSpell(SpellInfo const* spellInfo)
     return GetResonanceSpellProfile(spellInfo).signalKindMask != 0;
 }
 
+uint32 GetResonanceSpellStatuses(SpellInfo const* spellInfo)
+{
+    ResonanceSpellProfile const& profile = GetResonanceSpellProfile(spellInfo);
+    return profile.elementMask | profile.auraControlMask | profile.castControlMask;
+}
+
+uint32 GetResonanceTriggerStatuses(uint32 signalKindMask)
+{
+    uint32 mask = 0;
+    for (ResonanceRoute const& route : ROUTES)
+        if ((signalKindMask & ResonanceBit(route.kind)) && route.triggerType == ResonanceTrigger::Status)
+            mask |= ResonanceBit(route.trigger);
+
+    return mask;
+}
+
 void ResonanceConfig::Load()
 {
     auto loadPct = [](char const* name, uint32 def)
@@ -629,6 +645,16 @@ uint32 ResonanceNowMs()
 float ResonanceTargetState::GetBuildup(ResonanceStatus status, uint32 nowMs) const
 {
     return nowMs - lastBuildMs[status] > BUILDUP_DECAY_MS ? 0.0f : buildup[status];
+}
+
+uint32 ResonanceTargetState::GetActiveMask(uint32 nowMs) const
+{
+    uint32 mask = 0;
+    for (uint8 i = 0; i < RESONANCE_STATUS_COUNT; ++i)
+        if (activeUntilMs[i] > nowMs)
+            mask |= ResonanceBit(i);
+
+    return mask;
 }
 
 float ResonanceTeamData::GetTeamBuildup(ResonanceTeamStatus status, uint32 nowMs) const

@@ -50,6 +50,9 @@ void StartCapturedGuardianCooldown(Creature* guardian, uint32 spellId, uint32 mi
 
 // ResonanceGuardian.cpp
 bool HandleResonanceDebugCommand(ChatHandler* handler);
+// Enemy statuses (ResonanceBit sets) worth building on the target: triggers of the team's Signals that are not
+// active yet. Teammates' Signal triggers go to teamMask, the guardian's own Signal triggers to ownMask.
+void GetResonanceWantedStatuses(Creature* guardian, Unit* target, uint32& teamMask, uint32& ownMask);
 bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot);
 
 #endif

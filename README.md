@@ -112,7 +112,9 @@ with is active you get a "Signal ready" message; press your `.capture signal` ma
 casts it instantly at extra strength. The Signal uses up the status and leaves a new one, which another guardian's
 Signal can react with. Each link fired within the chain window makes the next one stronger, and consecutive links
 have to come from different guardians, so build a team whose Signals feed each other. Guardians never fire Signals on
-their own.
+their own, but when choosing among their spells they favour ones that build a status a teammate's Signal (or their
+own) is waiting for. A guardian still uses its Signal spell in its normal rotation; firing the Signal ignores the
+spell's cooldown and then starts it again.
 
 | Signal | Reacts with | Reaction | Effect | Leaves |
 |---|---|---|---|---|

@@ -156,6 +156,10 @@ ResonanceSpellProfile const& GetResonanceSpellProfile(SpellInfo const* spellInfo
 
 // A Signal spell has to deal damage, heal or absorb.
 bool IsResonanceSignalSpell(SpellInfo const* spellInfo);
+// Enemy statuses (ResonanceBit set) the spell can build or apply.
+uint32 GetResonanceSpellStatuses(SpellInfo const* spellInfo);
+// Enemy statuses that trigger a route for a Signal of these kinds (single-status routes only).
+uint32 GetResonanceTriggerStatuses(uint32 signalKindMask);
 
 struct ResonanceConfig
 {
@@ -188,6 +192,7 @@ struct ResonanceTargetState
 
     bool IsActive(ResonanceStatus status, uint32 nowMs) const { return activeUntilMs[status] > nowMs; }
     float GetBuildup(ResonanceStatus status, uint32 nowMs) const;
+    uint32 GetActiveMask(uint32 nowMs) const;
 };
 
 // How long a fired Signal's hits keep its multiplier (covers projectile travel and a few DoT/HoT ticks).

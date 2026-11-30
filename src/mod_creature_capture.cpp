@@ -676,6 +676,13 @@ public:
         if (_repositionTimer > 0)
             _repositionTimer -= diff;
 
+        _resonanceTimer -= diff;
+        if (_resonanceTimer <= 0)
+        {
+            _resonanceTimer = 1000;
+            GetResonanceWantedStatuses(me, me->GetVictim(), _resonanceTeamWanted, _resonanceOwnWanted);
+        }
+
         // Update owner reference
         _updateTimer -= diff;
         if (_updateTimer <= 0)
@@ -1671,6 +1678,8 @@ private:
         if (!target)
             return;
 
+        SpellInfo const* bestInfo = nullptr;
+        int32 bestScore = 0;
         for (uint32 i = 0; i < MAX_GUARDIAN_SPELLS; ++i)
         {
             uint32 spellId = _spellSlots[i];
@@ -1700,10 +1709,19 @@ private:
             if (isPeriodic && target->HasAura(spellId, me->GetGUID()))
                 continue;
 
-            me->CastSpell(target, spellId, false);
-            ApplySpellCooldown(spellId, spellInfo);
-            break;
+            int32 const score = ResonanceSpellScore(spellInfo, i);
+            if (!bestInfo || score > bestScore)
+            {
+                bestInfo = spellInfo;
+                bestScore = score;
+            }
         }
+
+        if (!bestInfo)
+            return;
+
+        me->CastSpell(target, bestInfo->Id, false);
+        ApplySpellCooldown(bestInfo->Id, bestInfo);
     }
 
     bool DoCastRangedOffensiveSpells()
@@ -1715,6 +1733,8 @@ private:
         if (!target)
             return false;
 
+        SpellInfo const* bestInfo = nullptr;
+        int32 bestScore = 0;
         for (uint32 i = 0; i < MAX_GUARDIAN_SPELLS; ++i)
         {
             uint32 spellId = _spellSlots[i];
@@ -1752,12 +1772,20 @@ private:
             if (isPeriodic && target->HasAura(spellId, me->GetGUID()))
                 continue;
 
-            me->CastSpell(target, spellId, false);
-            ApplySpellCooldown(spellId, spellInfo);
-            return true;
+            int32 const score = ResonanceSpellScore(spellInfo, i);
+            if (!bestInfo || score > bestScore)
+            {
+                bestInfo = spellInfo;
+                bestScore = score;
+            }
         }
 
-        return false;
+        if (!bestInfo)
+            return false;
+
+        me->CastSpell(target, bestInfo->Id, false);
+        ApplySpellCooldown(bestInfo->Id, bestInfo);
+        return true;
     }
 
     bool DoCastFreeOffensiveSpells(bool rangedOnly = false)
@@ -1769,6 +1797,8 @@ private:
         if (!target)
             return false;
 
+        SpellInfo const* bestInfo = nullptr;
+        int32 bestScore = 0;
         for (uint32 i = 0; i < MAX_GUARDIAN_SPELLS; ++i)
         {
             uint32 spellId = _spellSlots[i];
@@ -1809,12 +1839,20 @@ private:
             if (isPeriodic && target->HasAura(spellId, me->GetGUID()))
                 continue;
 
-            me->CastSpell(target, spellId, false);
-            ApplySpellCooldown(spellId, spellInfo);
-            return true;
+            int32 const score = ResonanceSpellScore(spellInfo, i);
+            if (!bestInfo || score > bestScore)
+            {
+                bestInfo = spellInfo;
+                bestScore = score;
+            }
         }
 
-        return false;
+        if (!bestInfo)
+            return false;
+
+        me->CastSpell(target, bestInfo->Id, false);
+        ApplySpellCooldown(bestInfo->Id, bestInfo);
+        return true;
     }
 
     // DPS emergency heals: cast healing spells on self or fellow guardians below threshold.
@@ -2276,6 +2314,8 @@ private:
         if (!target)
             return false;
 
+        SpellInfo const* bestInfo = nullptr;
+        int32 bestScore = 0;
         for (uint32 i = 0; i < MAX_GUARDIAN_SPELLS; ++i)
         {
             uint32 spellId = _spellSlots[i];
@@ -2320,11 +2360,34 @@ private:
                 !me->IsWithinDistInMap(target, spellInfo->GetMaxRange(false)))
                 continue;
 
-            me->CastSpell(target, spellId, false);
-            ApplySpellCooldown(spellId, spellInfo);
-            return true;
+            int32 const score = ResonanceSpellScore(spellInfo, i);
+            if (!bestInfo || score > bestScore)
+            {
+                bestInfo = spellInfo;
+                bestScore = score;
+            }
         }
-        return false;
+
+        if (!bestInfo)
+            return false;
+
+        me->CastSpell(target, bestInfo->Id, false);
+        ApplySpellCooldown(bestInfo->Id, bestInfo);
+        return true;
+    }
+
+    // Spell choice among usable slots: slot order, except that a spell building a status a Signal on the team is
+    // waiting for goes first (a teammate's Signal before this guardian's own). Never fires a Signal itself.
+    int32 ResonanceSpellScore(SpellInfo const* spellInfo, uint32 slot) const
+    {
+        uint32 const builds = GetResonanceSpellStatuses(spellInfo);
+        int32 score = -int32(slot);
+        if (builds & _resonanceTeamWanted)
+            score += 2 * MAX_GUARDIAN_SPELLS;
+        else if (builds & _resonanceOwnWanted)
+            score += MAX_GUARDIAN_SPELLS;
+
+        return score;
     }
 
     void ApplySpellCooldown(uint32 spellId, SpellInfo const* spellInfo, uint32 minMs = 0)
@@ -2360,6 +2423,9 @@ private:
     int32 _tauntTimer = 0;
     int32 _healthPowerSyncTimer = 1000;
     int32 _repositionTimer = 0;
+    int32 _resonanceTimer = 0;
+    uint32 _resonanceTeamWanted = 0; // enemy statuses a teammate's Signal is waiting for
+    uint32 _resonanceOwnWanted = 0;  // enemy statuses this guardian's own Signal is waiting for
     Position _preRetreatPos;        // guardian position before last retreat
     bool  _retreatPending  = false;
     bool  _hasTauntSpell;
