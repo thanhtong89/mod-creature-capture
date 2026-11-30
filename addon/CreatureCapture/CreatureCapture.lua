@@ -42,6 +42,12 @@ end
 local selectedSlot = -1  -- -1 = none selected
 local guardianFrames = {}  -- forward declaration; populated after spellbook
 
+-- Shared with Resonance.lua (loaded after this file)
+CreatureCapture = CreatureCapture or {}
+CreatureCapture.MAX_SLOTS = MAX_SLOTS
+CreatureCapture.guardians = guardians
+CreatureCapture.guardianFrames = guardianFrames
+
 local ARCHETYPE_NAMES = { [0] = "DPS", [1] = "Tank", [2] = "Healer" }
 local ARCHETYPE_COLORS = {
     [0] = {0.8, 0.2, 0.2},   -- DPS = red
@@ -1230,6 +1236,8 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
             ParseBonus(msg)
         elseif msg:find("^FEEDPREVIEW") then
             ParseFeedPreview(msg)
+        elseif CreatureCapture.OnResonanceMessage then
+            CreatureCapture.OnResonanceMessage(msg)
         end
 
     elseif event == "PLAYER_TARGET_CHANGED" then
@@ -1256,6 +1264,11 @@ end)
 SLASH_CCAPTURE1 = "/guardian"
 SLASH_CCAPTURE2 = "/ccapture"
 SlashCmdList["CCAPTURE"] = function(msg)
+    if msg == "chain" and CreatureCapture.PrintChainReadout then
+        CreatureCapture.PrintChainReadout()
+        return
+    end
+
     if spellbook:IsShown() then
         spellbook:Hide()
     else

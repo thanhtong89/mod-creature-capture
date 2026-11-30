@@ -160,6 +160,20 @@ bool IsResonanceSignalSpell(SpellInfo const* spellInfo);
 uint32 GetResonanceSpellStatuses(SpellInfo const* spellInfo);
 // Enemy statuses that trigger a route for a Signal of these kinds (single-status routes only).
 uint32 GetResonanceTriggerStatuses(uint32 signalKindMask);
+// Team statuses (ResonanceBit(ResonanceTeamStatus) set) the spell can build or apply.
+uint32 GetResonanceSpellTeamStatuses(SpellInfo const* spellInfo);
+
+// Every route a Signal of these kinds can take, summed up for the team chain readout.
+struct ResonanceRouteSummary
+{
+    uint32 triggers = 0;     // enemy statuses it reacts with
+    uint32 teamTriggers = 0; // team statuses it reacts with
+    bool   anyElement = false;
+    bool   chain = false;    // reacts with the chain itself (Encore)
+    uint32 leaves = 0;       // enemy statuses it leaves
+    uint32 teamLeaves = 0;   // team statuses it leaves
+};
+ResonanceRouteSummary GetResonanceRouteSummary(uint32 signalKindMask);
 
 struct ResonanceConfig
 {

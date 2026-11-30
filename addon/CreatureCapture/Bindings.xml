@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="CCAPTURE_SIGNAL" header="CCAPTURE">
+        CreatureCapture_FireSignal()
+    </Binding>
+</Bindings>

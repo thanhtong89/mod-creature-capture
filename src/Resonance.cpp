@@ -564,6 +564,42 @@ uint32 GetResonanceSpellStatuses(SpellInfo const* spellInfo)
     return profile.elementMask | profile.auraControlMask | profile.castControlMask;
 }
 
+uint32 GetResonanceSpellTeamStatuses(SpellInfo const* spellInfo)
+{
+    ResonanceSpellProfile const& profile = GetResonanceSpellProfile(spellInfo);
+    uint32 mask = profile.auraTeamMask | profile.castTeamMask;
+    if (profile.signalKindMask & ResonanceBit(RESONANCE_SIGNAL_HEAL))
+        mask |= ResonanceBit(RESONANCE_TEAM_RECOVERY);
+
+    return mask;
+}
+
+ResonanceRouteSummary GetResonanceRouteSummary(uint32 signalKindMask)
+{
+    ResonanceRouteSummary summary;
+    for (ResonanceRoute const& route : ROUTES)
+    {
+        if (!(signalKindMask & ResonanceBit(route.kind)))
+            continue;
+
+        switch (route.triggerType)
+        {
+            case ResonanceTrigger::Status:     summary.triggers |= ResonanceBit(route.trigger); break;
+            case ResonanceTrigger::TeamStatus: summary.teamTriggers |= ResonanceBit(route.trigger); break;
+            case ResonanceTrigger::AnyElement: summary.anyElement = true; break;
+            case ResonanceTrigger::Chain:      summary.chain = true; break;
+        }
+
+        if (route.output < RESONANCE_STATUS_COUNT)
+            summary.leaves |= ResonanceBit(route.output);
+
+        if (route.teamOutput < RESONANCE_TEAM_STATUS_COUNT)
+            summary.teamLeaves |= ResonanceBit(route.teamOutput);
+    }
+
+    return summary;
+}
+
 uint32 GetResonanceTriggerStatuses(uint32 signalKindMask)
 {
     uint32 mask = 0;

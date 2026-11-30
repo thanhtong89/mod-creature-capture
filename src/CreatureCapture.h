@@ -12,6 +12,7 @@
 #include "ObjectGuid.h"
 #include "Optional.h"
 
+#include <string>
 #include <vector>
 
 class ChatHandler;
@@ -47,6 +48,8 @@ uint32 GetCapturedGuardianSpell(Player* player, uint8 slot, uint8 spellSlot);
 void SetCapturedGuardianSignalSlot(Player* player, uint8 slot, uint8 spellSlot);
 // Puts a spell on the guardian AI's normal cooldown, lasting at least minMs.
 void StartCapturedGuardianCooldown(Creature* guardian, uint32 spellId, uint32 minMs);
+// Sends a message to the player's CreatureCapture addon (the prefix is added).
+void SendCapturedGuardianAddonMessage(Player* player, std::string const& payload);
 
 // ResonanceGuardian.cpp
 bool HandleResonanceDebugCommand(ChatHandler* handler);
@@ -54,5 +57,7 @@ bool HandleResonanceDebugCommand(ChatHandler* handler);
 // active yet. Teammates' Signal triggers go to teamMask, the guardian's own Signal triggers to ownMask.
 void GetResonanceWantedStatuses(Creature* guardian, Unit* target, uint32& teamMask, uint32& ownMask);
 bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot);
+// Fields of the addon RSLOT message after the slot: the Signal spell and the status masks of the team chain readout.
+std::string BuildResonanceSlotPayload(uint32 const* spells, uint8 spellCount, uint8 signalSlot);
 
 #endif

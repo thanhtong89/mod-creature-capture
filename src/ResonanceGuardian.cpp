@@ -12,6 +12,7 @@
 #include "CreatureCapture.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "PlayerScript.h"
 #include "Resonance.h"
 #include "ResonanceGuardian.h"
 #include "ScriptMgr.h"
@@ -114,6 +115,7 @@ namespace
 
     struct SignalChoice
     {
+        uint8 slot = 0;
         Creature* guardian = nullptr;
         SpellInfo const* spellInfo = nullptr;
         ResonanceRoute const* route = nullptr;
@@ -136,7 +138,7 @@ namespace
 
             uint32 const kinds = GetResonanceSpellProfile(spellInfo).signalKindMask;
             if (ResonanceRoute const* route = data.FindRoute(kinds, target->GetGUID(), nowMs))
-                return SignalChoice{ guardian, spellInfo, route };
+                return SignalChoice{ signal.slot, guardian, spellInfo, route };
         }
 
         return std::nullopt;
@@ -162,6 +164,8 @@ namespace
         data.LastReadyMs = nowMs;
         ChatHandler(owner->GetSession()).PSendSysMessage("{} Signal ready: {} - {}", RESONANCE_TAG,
             choice->guardian->GetName(), ResonanceReactionName(choice->route->reaction));
+        SendCapturedGuardianAddonMessage(owner, Acore::StringFormat("SIGREADY:{}:{}", choice->slot,
+            ResonanceReactionName(choice->route->reaction)));
     }
 
     // Moves the guardian into casting range and line of sight of the Signal's target.
@@ -221,6 +225,8 @@ namespace
 
         handler->PSendSysMessage("{} {}: {}! x{:.2f} (chain {})", RESONANCE_TAG, guardian->GetName(),
             ResonanceReactionName(choice->route->reaction), multiplier, chain);
+        SendCapturedGuardianAddonMessage(owner, Acore::StringFormat("SIGNAL:{}:{}:{:.2f}:{}", choice->slot,
+            ResonanceReactionName(choice->route->reaction), multiplier, chain));
 
         AnnounceSignalReady(owner, *data, target, nowMs);
     }
@@ -551,6 +557,128 @@ public:
     }
 };
 
+namespace
+{
+    constexpr char ADDON_STATE_KEY[] = "CaptureResonanceAddon";
+    constexpr uint32 ADDON_STATE_INTERVAL_MS = 500;
+
+    // Last RSTATE sent to the player, so an unchanged state is not resent.
+    class ResonanceAddonState : public DataMap::Base
+    {
+    public:
+        std::string LastPayload;
+        int32 Timer = 0;
+    };
+
+    // "<id>=<deciseconds left>" for active statuses and "<id>~<buildup %>" for filling ones, comma separated.
+    // msLeft(i) is 0 for an inactive status.
+    template <typename MsLeft, typename Buildup>
+    std::string FormatAddonStatuses(uint8 count, MsLeft msLeft, Buildup buildup)
+    {
+        std::string out;
+        for (uint8 i = 0; i < count; ++i)
+        {
+            uint32 const left = msLeft(i);
+            float const filled = buildup(i);
+            if (!left && filled <= 0.0f)
+                continue;
+
+            if (!out.empty())
+                out += ',';
+
+            out += left ? Acore::StringFormat("{}={}", i, left / 100) : Acore::StringFormat("{}~{:.0f}", i, filled);
+        }
+
+        return out;
+    }
+
+    // RSTATE:<chain>:<chain ds left>:<ready slot or -1>:<ready reaction>:<team statuses>:<target statuses>:<target>
+    std::string BuildAddonState(Player* owner, ResonanceTeamData const& data, uint32 nowMs)
+    {
+        std::vector<CapturedGuardianSignal> const signals = GetCapturedGuardianSignals(owner);
+        Unit* target = ResolveSignalTarget(owner, signals);
+
+        bool const chainLive = data.IsChainLive(nowMs);
+        std::string payload = Acore::StringFormat("RSTATE:{}:{}:", chainLive ? data.ChainCount : 0,
+            chainLive ? (data.ChainUntilMs - nowMs) / 100 : 0);
+
+        std::optional<SignalChoice> choice;
+        if (target)
+            choice = FindSignal(owner, data, signals, target, nowMs);
+
+        payload += choice ? Acore::StringFormat("{}:{}:", choice->slot, ResonanceReactionName(choice->route->reaction))
+                          : std::string("-1::");
+
+        payload += FormatAddonStatuses(RESONANCE_TEAM_STATUS_COUNT,
+            [&](uint8 i) { return data.TeamActiveUntilMs[i] > nowMs ? data.TeamActiveUntilMs[i] - nowMs : 0; },
+            [&](uint8 i) { return data.GetTeamBuildup(ResonanceTeamStatus(i), nowMs); });
+        payload += ':';
+
+        if (ResonanceTargetState const* state = target ? data.GetTarget(target->GetGUID()) : nullptr)
+            payload += FormatAddonStatuses(RESONANCE_STATUS_COUNT,
+                [&](uint8 i) { return state->activeUntilMs[i] > nowMs ? state->activeUntilMs[i] - nowMs : 0; },
+                [&](uint8 i) { return state->GetBuildup(ResonanceStatus(i), nowMs); });
+
+        payload += ':';
+        if (target)
+            payload += target->GetName();
+
+        return payload;
+    }
+}
+
+class CaptureResonancePlayerScript : public PlayerScript
+{
+public:
+    CaptureResonancePlayerScript() : PlayerScript("CaptureResonancePlayerScript", { PLAYERHOOK_ON_UPDATE }) { }
+
+    // Keeps the addon's status readout current while the player has a guardian team.
+    void OnPlayerUpdate(Player* player, uint32 diff) override
+    {
+        if (!GetResonanceConfig().enabled)
+            return;
+
+        ResonanceTeamData const* data = player->CustomData.Get<ResonanceTeamData>(RESONANCE_DATA_KEY);
+        if (!data)
+            return;
+
+        ResonanceAddonState* state = player->CustomData.GetDefault<ResonanceAddonState>(ADDON_STATE_KEY);
+        state->Timer -= int32(diff);
+        if (state->Timer > 0)
+            return;
+
+        state->Timer = ADDON_STATE_INTERVAL_MS;
+        std::string payload = HasActiveCapturedGuardian(player) ? BuildAddonState(player, *data, ResonanceNowMs())
+                                                                : std::string("RSTATE:0:0:-1::::");
+        if (payload == state->LastPayload)
+            return;
+
+        SendCapturedGuardianAddonMessage(player, payload);
+        state->LastPayload = std::move(payload);
+    }
+};
+
+std::string BuildResonanceSlotPayload(uint32 const* spells, uint8 spellCount, uint8 signalSlot)
+{
+    uint32 applies = 0;
+    uint32 teamApplies = 0;
+    for (uint8 i = 0; i < spellCount; ++i)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spells[i]);
+        applies |= GetResonanceSpellStatuses(spellInfo);
+        teamApplies |= GetResonanceSpellTeamStatuses(spellInfo);
+    }
+
+    uint32 const signalSpell = signalSlot < spellCount ? spells[signalSlot] : 0;
+    ResonanceRouteSummary const routes = GetResonanceRouteSummary(
+        GetResonanceSpellProfile(sSpellMgr->GetSpellInfo(signalSpell)).signalKindMask);
+
+    // <signal spell>:<applies>:<team applies>:<triggers>:<team triggers>:<flags 1=any element 2=chain>:<leaves>:
+    // <team leaves>
+    return Acore::StringFormat("{}:{}:{}:{}:{}:{}:{}:{}", signalSpell, applies, teamApplies, routes.triggers,
+        routes.teamTriggers, (routes.anyElement ? 1 : 0) | (routes.chain ? 2 : 0), routes.leaves, routes.teamLeaves);
+}
+
 bool HandleResonanceDebugCommand(ChatHandler* handler)
 {
     if (!GetResonanceConfig().enabled)
@@ -662,6 +790,7 @@ bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlo
 void AddSC_creature_capture_resonance()
 {
     new CaptureResonanceUnitScript();
+    new CaptureResonancePlayerScript();
     new CaptureResonanceSpellScript();
     new CaptureResonanceWorldScript();
 }

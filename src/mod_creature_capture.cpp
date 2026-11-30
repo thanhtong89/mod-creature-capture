@@ -299,6 +299,7 @@ class CapturedGuardianData;
 static void SendGuardianBonuses(Player* player, uint8 slot, GuardianSlotData const& s);
 static void SendFullSlotState(Player* player, uint8 slot, GuardianSlotData const& slotData);
 static void SendAllSlotsState(Player* player);
+static void SendGuardianResonance(Player* player, uint8 slot, GuardianSlotData const& slotData);
 
 // ============================================================================
 // Data Structures
@@ -2446,8 +2447,16 @@ static void SendFullSlotState(Player* player, uint8 slot, GuardianSlotData const
     SendGuardianPower(player, slot, slotData.guardianPowerType);
     SendGuardianEntry(player, slot, slotData.guardianEntry);
     SendGuardianBonuses(player, slot, slotData);
+    SendGuardianResonance(player, slot, slotData);
     if (slotData.IsActive())
         SendGuardianGuid(player, slot, slotData.guardianGuid);
+}
+
+// RSLOT:<slot>:<signal spell>:<status masks> (see BuildResonanceSlotPayload)
+static void SendGuardianResonance(Player* player, uint8 slot, GuardianSlotData const& slotData)
+{
+    SendCapturedGuardianAddonMessage(player, "RSLOT:" + std::to_string(slot) + ":"
+        + BuildResonanceSlotPayload(slotData.spellSlots, MAX_GUARDIAN_SPELLS, slotData.signalSlot));
 }
 
 static void SendAllSlotsState(Player* player)
@@ -4074,6 +4083,7 @@ public:
                 spellInfo->SpellName[0]);
 
         SendGuardianSpells(player, static_cast<uint8>(guardianSlot), s.spellSlots);
+        SendGuardianResonance(player, static_cast<uint8>(guardianSlot), s);
 
         return true;
     }
@@ -4142,6 +4152,7 @@ public:
                 spellName);
 
         SendGuardianSpells(player, static_cast<uint8>(guardianSlot), s.spellSlots);
+        SendGuardianResonance(player, static_cast<uint8>(guardianSlot), s);
 
         return true;
     }
@@ -4197,6 +4208,7 @@ public:
 
         SaveGuardianSlotToDb(player, &s, static_cast<uint8>(guardianSlot));
         SendGuardianSpells(player, static_cast<uint8>(guardianSlot), s.spellSlots);
+        SendGuardianResonance(player, static_cast<uint8>(guardianSlot), s);
 
         return true;
     }
@@ -5321,6 +5333,12 @@ void SetCapturedGuardianSignalSlot(Player* player, uint8 slot, uint8 spellSlot)
     GuardianSlotData& slotData = data->slots[slot];
     slotData.signalSlot = spellSlot < MAX_GUARDIAN_SPELLS ? spellSlot : GUARDIAN_NO_SIGNAL_SLOT;
     SaveGuardianSlotToDb(player, &slotData, slot);
+    SendGuardianResonance(player, slot, slotData);
+}
+
+void SendCapturedGuardianAddonMessage(Player* player, std::string const& payload)
+{
+    SendCaptureAddonMessage(player, std::string(ADDON_PREFIX) + "\t" + payload);
 }
 
 void StartCapturedGuardianCooldown(Creature* guardian, uint32 spellId, uint32 minMs)

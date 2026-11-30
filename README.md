@@ -140,6 +140,13 @@ spell's cooldown and then starts it again.
 | Heal | a chain of 2+ | Encore | heals your whole team for half the heal | Ward |
 | Absorb | Ward (team) | Bulwark | the shield bursts on the enemy for half its size | Stagger |
 
+**Addon:** the Creature Capture addon shows a Signal panel once a summoned guardian has a Signal. It has a Signal
+button (bind a key under Key Bindings > Creature Capture), the current chain and its time left, and the statuses on
+your Signal target and team. The guardian whose Signal is ready glows, and each Signal pops up its reaction,
+multiplier and chain link. Hover a guardian frame to see what it applies, what its Signal reacts with and leaves, and
+whether it sets up the next guardian's Signal (Complete when its Signal leaves the status, Partial when only its
+spells build it, Broken otherwise); `/guardian chain` prints the same for the whole team.
+
 A spell that fits several rows uses the first one listed. Exposed on the target and Fervor on your team each make a
 Signal 25% stronger; against a boss whose Break is not active a Signal does half.
 

@@ -3,3 +3,4 @@
 ## Notes: Spellbook UI for managing captured guardian abilities
 ## SavedVariables: CreatureCaptureDB
 CreatureCapture.lua
+Resonance.lua
