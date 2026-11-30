@@ -8,17 +8,46 @@
 #ifndef MOD_CREATURE_CAPTURE_H
 #define MOD_CREATURE_CAPTURE_H
 
+#include "Define.h"
+#include "ObjectGuid.h"
+#include "Optional.h"
+
+#include <vector>
+
 class ChatHandler;
+class Creature;
 class Player;
 class Unit;
+
+// Spell slot value meaning "no Signal spell designated".
+constexpr uint8 GUARDIAN_NO_SIGNAL_SLOT = 0xFF;
+
+// A summoned guardian with a designated Signal spell.
+struct CapturedGuardianSignal
+{
+    uint8      slot = 0;
+    ObjectGuid guardianGuid;
+    uint32     spellId = 0;
+};
 
 // mod_creature_capture.cpp
 // Owner of a summoned captured guardian, or nullptr if the unit is not one.
 Player* GetCapturedGuardianOwner(Unit const* unit);
 // True if the player has at least one captured guardian summoned.
 bool HasActiveCapturedGuardian(Player* player);
+// Summoned guardians that have a Signal spell, in slot order.
+std::vector<CapturedGuardianSignal> GetCapturedGuardianSignals(Player* player);
+// Slot of the summoned guardian the player has selected, or -1.
+int8 GetSelectedCapturedGuardianSlot(Player* player);
+// Spell in a guardian's spell slot (0-7), or 0.
+uint32 GetCapturedGuardianSpell(Player* player, uint8 slot, uint8 spellSlot);
+// Designates a spell slot (0-7) as the guardian's Signal, or clears it with GUARDIAN_NO_SIGNAL_SLOT, and saves.
+void SetCapturedGuardianSignalSlot(Player* player, uint8 slot, uint8 spellSlot);
+// Puts a spell on the guardian AI's normal cooldown, lasting at least minMs.
+void StartCapturedGuardianCooldown(Creature* guardian, uint32 spellId, uint32 minMs);
 
 // ResonanceGuardian.cpp
 bool HandleResonanceDebugCommand(ChatHandler* handler);
+bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot);
 
 #endif

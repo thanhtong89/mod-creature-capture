@@ -64,12 +64,77 @@ enum class ResonanceHit : uint8
     Cast,        // the spell was cast at the target (non-aura effects: knockback, interrupt, dispel)
 };
 
+// What a Signal spell is, for picking reaction routes. Damaging spells take their school(s); a spell can be several.
+enum ResonanceSignalKind : uint8
+{
+    RESONANCE_SIGNAL_PHYSICAL,
+    RESONANCE_SIGNAL_FIRE,
+    RESONANCE_SIGNAL_FROST,
+    RESONANCE_SIGNAL_NATURE,
+    RESONANCE_SIGNAL_SHADOW,
+    RESONANCE_SIGNAL_ARCANE,
+    RESONANCE_SIGNAL_HOLY,
+    RESONANCE_SIGNAL_HEAL,
+    RESONANCE_SIGNAL_ABSORB,
+
+    RESONANCE_SIGNAL_KIND_COUNT
+};
+
+enum ResonanceReaction : uint8
+{
+    RESONANCE_REACTION_SHATTER,
+    RESONANCE_REACTION_CRUSH,
+    RESONANCE_REACTION_AMBUSH,
+    RESONANCE_REACTION_COMBUST,
+    RESONANCE_REACTION_CAUTERIZE,
+    RESONANCE_REACTION_FLARE,
+    RESONANCE_REACTION_THERMAL_SHOCK,
+    RESONANCE_REACTION_FLASH_FREEZE,
+    RESONANCE_REACTION_SUPERCONDUCT,
+    RESONANCE_REACTION_CONDUCT,
+    RESONANCE_REACTION_OVERGROWTH,
+    RESONANCE_REACTION_SKYBOLT,
+    RESONANCE_REACTION_NIGHTMARE,
+    RESONANCE_REACTION_HEMORRHAGE,
+    RESONANCE_REACTION_ECLIPSE,
+    RESONANCE_REACTION_OVERLOAD,
+    RESONANCE_REACTION_PRISMATIC,
+    RESONANCE_REACTION_PURGE,
+    RESONANCE_REACTION_SMITE,
+    RESONANCE_REACTION_ENCORE,
+    RESONANCE_REACTION_BULWARK,
+
+    RESONANCE_REACTION_COUNT
+};
+
+// What has to hold for a route to fire.
+enum class ResonanceTrigger : uint8
+{
+    Status,     // an enemy status is active (consumed)
+    TeamStatus, // a team status is active (consumed)
+    AnyElement, // any enemy element status is active (all active elements consumed)
+    Chain,      // the chain has at least ResonanceRoute::trigger links (nothing consumed)
+};
+
 constexpr uint32 ResonanceBit(uint8 status) { return 1u << status; }
 
 inline bool IsElementStatus(ResonanceStatus status) { return status <= RESONANCE_BREAK; }
 
 char const* ResonanceStatusName(ResonanceStatus status);
 char const* ResonanceTeamStatusName(ResonanceTeamStatus status);
+char const* ResonanceReactionName(ResonanceReaction reaction);
+char const* ResonanceSignalKindName(ResonanceSignalKind kind);
+
+// One row of the reaction table. Outputs are applied at full when the Signal fires; COUNT values mean none.
+struct ResonanceRoute
+{
+    ResonanceSignalKind kind;
+    ResonanceTrigger    triggerType;
+    uint8               trigger;    // ResonanceStatus, ResonanceTeamStatus or chain length, per triggerType
+    ResonanceReaction   reaction;
+    ResonanceStatus     output;
+    ResonanceTeamStatus teamOutput;
+};
 
 // Tags derived from SpellInfo. Masks are ResonanceBit(status) sets.
 struct ResonanceSpellProfile
@@ -80,6 +145,7 @@ struct ResonanceSpellProfile
     uint32 auraTeamMask = 0;    // team statuses applied when the spell's aura lands on a team member
     uint32 castTeamMask = 0;    // team statuses applied by non-aura effects when cast at a team member
     uint32 multiSchoolMask = 0; // school elements of a multi-school spell, built at the reduced rate
+    uint32 signalKindMask = 0;  // ResonanceBit(ResonanceSignalKind) set; empty if the spell cannot be a Signal
     bool   dealsDamage = false;
     bool   affectsArea = false;
 };
@@ -88,6 +154,9 @@ struct ResonanceSpellProfile
 void BuildResonanceSpellProfiles();
 ResonanceSpellProfile const& GetResonanceSpellProfile(SpellInfo const* spellInfo);
 
+// A Signal spell has to deal damage, heal or absorb.
+bool IsResonanceSignalSpell(SpellInfo const* spellInfo);
+
 struct ResonanceConfig
 {
     bool   enabled = true;
@@ -95,6 +164,10 @@ struct ResonanceConfig
     uint32 aoeBuildPct = 40;
     uint32 multiSchoolPct = 60;
     uint32 bossBuildPct = 50;
+    uint32 windowMs = 4000;
+    float  signalMultiplier = 2.5f;
+    uint32 chainStepPct = 15;
+    uint32 chainCap = 5;
 
     void Load();
 };
@@ -116,6 +189,18 @@ struct ResonanceTargetState
     float GetBuildup(ResonanceStatus status, uint32 nowMs) const;
 };
 
+// How long a fired Signal's hits keep its multiplier (covers projectile travel and a few DoT/HoT ticks).
+constexpr uint32 RESONANCE_SIGNAL_HIT_WINDOW_MS = 4000;
+
+// A fired Signal whose hits are still landing; its caster's hits with that spell are multiplied until untilMs.
+struct ResonancePendingSignal
+{
+    ObjectGuid casterGuid;
+    uint32 spellId = 0;
+    float  multiplier = 1.0f;
+    uint32 untilMs = 0;
+};
+
 // One per team, stored on the team owner's CustomData.
 class ResonanceTeamData : public DataMap::Base
 {
@@ -125,18 +210,39 @@ public:
     std::array<uint32, RESONANCE_TEAM_STATUS_COUNT> TeamLastBuildMs = {};
     std::array<uint32, RESONANCE_TEAM_STATUS_COUNT> TeamActiveUntilMs = {};
 
+    // Signal chain: links fired so far, and when the chain breaks if no Signal follows.
+    uint8  ChainCount = 0;
+    uint32 ChainUntilMs = 0;
+    ObjectGuid LastSignalCaster;
+    ResonancePendingSignal Pending;
+
+    // Last "Signal ready" announcement, so it is not repeated for the same guardian and reaction.
+    ObjectGuid LastReadyCaster;
+    ResonanceReaction LastReadyReaction = RESONANCE_REACTION_COUNT;
+    uint32 LastReadyMs = 0;
+
+    // Each Record* returns the statuses (enemy or team) that became active, as a ResonanceBit set.
     // A team's spell reached a hostile target.
-    void RecordHostileSpell(Unit* target, SpellInfo const* spellInfo, ResonanceHit hit, uint32 nowMs);
+    uint32 RecordHostileSpell(Unit* target, SpellInfo const* spellInfo, ResonanceHit hit, uint32 nowMs);
     // A team member's melee swing reached a hostile target.
-    void RecordHostileMelee(Unit* target, uint32 nowMs);
+    uint32 RecordHostileMelee(Unit* target, uint32 nowMs);
     // A team's spell reached a team member.
-    void RecordTeamSpell(SpellInfo const* spellInfo, ResonanceHit hit, uint32 nowMs);
+    uint32 RecordTeamSpell(SpellInfo const* spellInfo, ResonanceHit hit, uint32 nowMs);
     // A team member was healed by the team.
-    void RecordTeamHeal(ResonanceHit hit, uint32 nowMs);
+    uint32 RecordTeamHeal(ResonanceHit hit, uint32 nowMs);
 
     ResonanceTargetState const* GetTarget(ObjectGuid guid) const;
     bool IsTeamActive(ResonanceTeamStatus status, uint32 nowMs) const { return TeamActiveUntilMs[status] > nowMs; }
     float GetTeamBuildup(ResonanceTeamStatus status, uint32 nowMs) const;
+
+    bool IsChainLive(uint32 nowMs) const { return ChainCount && ChainUntilMs > nowMs; }
+    // First route in table order a Signal of these kinds can fire against the target, or nullptr.
+    ResonanceRoute const* FindRoute(uint32 signalKindMask, ObjectGuid targetGuid, uint32 nowMs) const;
+    // Fires a Signal: consumes the route's trigger, applies its outputs, extends the chain and records the pending
+    // multiplier for the caster's hits. Returns the multiplier.
+    float FireSignal(ResonanceRoute const& route, Unit* target, ObjectGuid casterGuid, uint32 spellId, uint32 nowMs);
+    // Multiplier for a hit by the caster with this spell: the pending Signal's, or 1.
+    float GetSignalMultiplier(ObjectGuid casterGuid, uint32 spellId, uint32 nowMs) const;
 
     // Drops targets nobody has touched recently; every status on them has expired by then.
     void Prune(uint32 nowMs);

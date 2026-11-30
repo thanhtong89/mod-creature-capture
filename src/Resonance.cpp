@@ -38,17 +38,69 @@ namespace
         | ResonanceBit(RESONANCE_AIRBORNE) | ResonanceBit(RESONANCE_TERROR) | ResonanceBit(RESONANCE_MUTED);
     constexpr uint8 DR_IMMUNE_AFTER = 2;
 
+    constexpr float AMPLIFIER_BONUS = 0.25f; // Exposed on the target, Fervor on the team: +25% each
+    constexpr float BOSS_GATE = 0.5f;        // Signal strength against a boss whose Break is not active
+
+    constexpr ResonanceStatus NO_STATUS = RESONANCE_STATUS_COUNT;
+    constexpr ResonanceTeamStatus NO_TEAM_STATUS = RESONANCE_TEAM_STATUS_COUNT;
+
+    // Reaction table (PLAN section 4). Order matters: the first route a Signal can fire wins.
+    constexpr ResonanceRoute ROUTES[] =
+    {
+        { RESONANCE_SIGNAL_PHYSICAL, ResonanceTrigger::Status, RESONANCE_CHILL,
+          RESONANCE_REACTION_SHATTER, RESONANCE_BLEED, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_PHYSICAL, ResonanceTrigger::Status, RESONANCE_STAGGER,
+          RESONANCE_REACTION_CRUSH, RESONANCE_BREAK, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_PHYSICAL, ResonanceTrigger::Status, RESONANCE_DISTRACTED,
+          RESONANCE_REACTION_AMBUSH, RESONANCE_BLEED, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_FIRE, ResonanceTrigger::Status, RESONANCE_POISON,
+          RESONANCE_REACTION_COMBUST, RESONANCE_BURN, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_FIRE, ResonanceTrigger::Status, RESONANCE_BLEED,
+          RESONANCE_REACTION_CAUTERIZE, RESONANCE_BURN, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_FIRE, ResonanceTrigger::Status, RESONANCE_FLUX,
+          RESONANCE_REACTION_FLARE, RESONANCE_BURN, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_FROST, ResonanceTrigger::Status, RESONANCE_BURN,
+          RESONANCE_REACTION_THERMAL_SHOCK, RESONANCE_CHILL, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_FROST, ResonanceTrigger::Status, RESONANCE_AIRBORNE,
+          RESONANCE_REACTION_FLASH_FREEZE, RESONANCE_STAGGER, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_FROST, ResonanceTrigger::Status, RESONANCE_SHOCK,
+          RESONANCE_REACTION_SUPERCONDUCT, RESONANCE_EXPOSED, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_NATURE, ResonanceTrigger::Status, RESONANCE_CHILL,
+          RESONANCE_REACTION_CONDUCT, RESONANCE_SHOCK, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_NATURE, ResonanceTrigger::Status, RESONANCE_PINNED,
+          RESONANCE_REACTION_OVERGROWTH, RESONANCE_POISON, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_NATURE, ResonanceTrigger::Status, RESONANCE_AIRBORNE,
+          RESONANCE_REACTION_SKYBOLT, RESONANCE_SHOCK, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_SHADOW, ResonanceTrigger::Status, RESONANCE_TERROR,
+          RESONANCE_REACTION_NIGHTMARE, RESONANCE_BLIGHT, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_SHADOW, ResonanceTrigger::Status, RESONANCE_BLEED,
+          RESONANCE_REACTION_HEMORRHAGE, RESONANCE_BLIGHT, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_SHADOW, ResonanceTrigger::Status, RESONANCE_RADIANCE,
+          RESONANCE_REACTION_ECLIPSE, RESONANCE_MUTED, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_ARCANE, ResonanceTrigger::Status, RESONANCE_MUTED,
+          RESONANCE_REACTION_OVERLOAD, RESONANCE_FLUX, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_ARCANE, ResonanceTrigger::AnyElement, 0,
+          RESONANCE_REACTION_PRISMATIC, RESONANCE_FLUX, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_HOLY, ResonanceTrigger::Status, RESONANCE_BLIGHT,
+          RESONANCE_REACTION_PURGE, RESONANCE_RADIANCE, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_HOLY, ResonanceTrigger::TeamStatus, RESONANCE_TEAM_RECOVERY,
+          RESONANCE_REACTION_SMITE, NO_STATUS, RESONANCE_TEAM_WARD },
+        { RESONANCE_SIGNAL_HEAL, ResonanceTrigger::Chain, 2,
+          RESONANCE_REACTION_ENCORE, NO_STATUS, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_ABSORB, ResonanceTrigger::TeamStatus, RESONANCE_TEAM_WARD,
+          RESONANCE_REACTION_BULWARK, RESONANCE_STAGGER, NO_TEAM_STATUS },
+    };
+
     ResonanceConfig s_config;
     std::vector<ResonanceSpellProfile> s_profiles;
     ResonanceSpellProfile const s_emptyProfile;
 
-    uint32 ControlDuration(ResonanceStatus status)
+    uint32 StatusDuration(ResonanceStatus status)
     {
-        switch (status)
-        {
-            case RESONANCE_EXPOSED: return EXPOSED_DURATION_MS;
-            default:                return CONTROL_DURATION_MS;
-        }
+        if (IsElementStatus(status))
+            return ELEMENT_DURATION_MS;
+
+        return status == RESONANCE_EXPOSED ? EXPOSED_DURATION_MS : CONTROL_DURATION_MS;
     }
 
     bool IsBossTarget(Unit const* target)
@@ -241,6 +293,43 @@ namespace
         return mask;
     }
 
+    uint32 SignalKindMask(SpellInfo const* spellInfo, bool dealsDamage)
+    {
+        uint32 mask = 0;
+        if (dealsDamage && !spellInfo->IsPositive())
+        {
+            uint32 const school = spellInfo->SchoolMask;
+            if (school & SPELL_SCHOOL_MASK_NORMAL)
+                mask |= ResonanceBit(RESONANCE_SIGNAL_PHYSICAL);
+
+            if (school & SPELL_SCHOOL_MASK_FIRE)
+                mask |= ResonanceBit(RESONANCE_SIGNAL_FIRE);
+
+            if (school & SPELL_SCHOOL_MASK_FROST)
+                mask |= ResonanceBit(RESONANCE_SIGNAL_FROST);
+
+            if (school & SPELL_SCHOOL_MASK_NATURE)
+                mask |= ResonanceBit(RESONANCE_SIGNAL_NATURE);
+
+            if (school & SPELL_SCHOOL_MASK_SHADOW)
+                mask |= ResonanceBit(RESONANCE_SIGNAL_SHADOW);
+
+            if (school & SPELL_SCHOOL_MASK_ARCANE)
+                mask |= ResonanceBit(RESONANCE_SIGNAL_ARCANE);
+
+            if (school & SPELL_SCHOOL_MASK_HOLY)
+                mask |= ResonanceBit(RESONANCE_SIGNAL_HOLY);
+        }
+
+        if (spellInfo->HasEffect(SPELL_EFFECT_HEAL) || spellInfo->HasAura(SPELL_AURA_PERIODIC_HEAL))
+            mask |= ResonanceBit(RESONANCE_SIGNAL_HEAL);
+
+        if (spellInfo->HasAura(SPELL_AURA_SCHOOL_ABSORB))
+            mask |= ResonanceBit(RESONANCE_SIGNAL_ABSORB);
+
+        return mask;
+    }
+
     ResonanceSpellProfile BuildProfile(SpellInfo const* spellInfo)
     {
         ResonanceSpellProfile profile;
@@ -251,6 +340,8 @@ namespace
             || spellInfo->HasEffect(SPELL_EFFECT_HEALTH_LEECH)
             || spellInfo->HasEffect(SPELL_EFFECT_ENVIRONMENTAL_DAMAGE);
         profile.affectsArea = spellInfo->IsAffectingArea();
+        if (!spellInfo->IsPassive())
+            profile.signalKindMask = SignalKindMask(spellInfo, profile.dealsDamage);
 
         // Spells with no damage or harmful aura (pure buffs) have no school element to build
         uint32 const schoolMask = spellInfo->IsPositive() ? 0 : SchoolElementMask(spellInfo, periodicDamage);
@@ -362,6 +453,14 @@ namespace
         buildup = 0.0f;
         return true;
     }
+
+    // Activates a status, keeping the later expiry; returns its bit if it was not active before.
+    uint32 Activate(uint32& activeUntilMs, uint32 untilMs, uint32 bit, uint32 nowMs)
+    {
+        uint32 const newly = activeUntilMs > nowMs ? 0 : bit;
+        activeUntilMs = std::max(activeUntilMs, untilMs);
+        return newly;
+    }
 }
 
 char const* ResonanceStatusName(ResonanceStatus status)
@@ -378,6 +477,26 @@ char const* ResonanceTeamStatusName(ResonanceTeamStatus status)
 {
     static char const* const names[RESONANCE_TEAM_STATUS_COUNT] = { "Recovery", "Ward", "Fervor" };
     return status < RESONANCE_TEAM_STATUS_COUNT ? names[status] : "Unknown";
+}
+
+char const* ResonanceSignalKindName(ResonanceSignalKind kind)
+{
+    static char const* const names[RESONANCE_SIGNAL_KIND_COUNT] =
+    {
+        "Physical", "Fire", "Frost", "Nature", "Shadow", "Arcane", "Holy", "Heal", "Absorb"
+    };
+    return kind < RESONANCE_SIGNAL_KIND_COUNT ? names[kind] : "Unknown";
+}
+
+char const* ResonanceReactionName(ResonanceReaction reaction)
+{
+    static char const* const names[RESONANCE_REACTION_COUNT] =
+    {
+        "Shatter", "Crush", "Ambush", "Combust", "Cauterize", "Flare", "Thermal Shock", "Flash Freeze",
+        "Superconduct", "Conduct", "Overgrowth", "Skybolt", "Nightmare", "Hemorrhage", "Eclipse", "Overload",
+        "Prismatic", "Purge", "Smite", "Encore", "Bulwark"
+    };
+    return reaction < RESONANCE_REACTION_COUNT ? names[reaction] : "Unknown";
 }
 
 void BuildResonanceSpellProfiles()
@@ -410,6 +529,11 @@ ResonanceSpellProfile const& GetResonanceSpellProfile(SpellInfo const* spellInfo
     return s_profiles[spellInfo->Id];
 }
 
+bool IsResonanceSignalSpell(SpellInfo const* spellInfo)
+{
+    return GetResonanceSpellProfile(spellInfo).signalKindMask != 0;
+}
+
 void ResonanceConfig::Load()
 {
     auto loadPct = [](char const* name, uint32 def)
@@ -429,6 +553,38 @@ void ResonanceConfig::Load()
     aoeBuildPct = loadPct("CreatureCapture.Resonance.AoeBuildPct", 40);
     multiSchoolPct = loadPct("CreatureCapture.Resonance.MultiSchoolPct", 60);
     bossBuildPct = loadPct("CreatureCapture.Resonance.BossBuildPct", 50);
+
+    windowMs = sConfigMgr->GetOption<uint32>("CreatureCapture.Resonance.WindowMs", 4000);
+    if (windowMs < 1000 || windowMs > 30000)
+    {
+        LOG_ERROR("module", "CreatureCapture.Resonance.WindowMs = {} is out of range (1000-30000), using default 4000",
+            windowMs);
+        windowMs = 4000;
+    }
+
+    signalMultiplier = sConfigMgr->GetOption<float>("CreatureCapture.Resonance.SignalMultiplier", 2.5f);
+    if (signalMultiplier < 1.0f || signalMultiplier > 10.0f)
+    {
+        LOG_ERROR("module", "CreatureCapture.Resonance.SignalMultiplier = {} is out of range (1-10), using default 2.5",
+            signalMultiplier);
+        signalMultiplier = 2.5f;
+    }
+
+    chainStepPct = sConfigMgr->GetOption<uint32>("CreatureCapture.Resonance.ChainStepPct", 15);
+    if (chainStepPct > 100)
+    {
+        LOG_ERROR("module", "CreatureCapture.Resonance.ChainStepPct = {} is out of range (0-100), using default 15",
+            chainStepPct);
+        chainStepPct = 15;
+    }
+
+    chainCap = sConfigMgr->GetOption<uint32>("CreatureCapture.Resonance.ChainCap", 5);
+    if (chainCap > 20)
+    {
+        LOG_ERROR("module", "CreatureCapture.Resonance.ChainCap = {} is out of range (0-20), using default 5",
+            chainCap);
+        chainCap = 5;
+    }
 }
 
 void LoadResonanceConfig()
@@ -485,7 +641,8 @@ void ResonanceTeamData::Prune(uint32 nowMs)
     }
 }
 
-void ResonanceTeamData::RecordHostileSpell(Unit* target, SpellInfo const* spellInfo, ResonanceHit hit, uint32 nowMs)
+uint32 ResonanceTeamData::RecordHostileSpell(Unit* target, SpellInfo const* spellInfo, ResonanceHit hit,
+    uint32 nowMs)
 {
     ResonanceSpellProfile const& profile = GetResonanceSpellProfile(spellInfo);
 
@@ -510,7 +667,7 @@ void ResonanceTeamData::RecordHostileSpell(Unit* target, SpellInfo const* spellI
     }
 
     if (!elementMask && !controlMask)
-        return;
+        return 0;
 
     ResonanceConfig const& config = GetResonanceConfig();
     ResonanceTargetState& state = TouchTarget(target, nowMs);
@@ -523,6 +680,7 @@ void ResonanceTeamData::RecordHostileSpell(Unit* target, SpellInfo const* spellI
         amount = amount * config.bossBuildPct / 100.0f;
 
     float const multiSchoolAmount = amount * config.multiSchoolPct / 100.0f;
+    uint32 activated = 0;
     for (uint8 i = 0; i < RESONANCE_STATUS_COUNT; ++i)
     {
         uint32 const bit = ResonanceBit(i);
@@ -530,13 +688,13 @@ void ResonanceTeamData::RecordHostileSpell(Unit* target, SpellInfo const* spellI
         {
             float const add = (profile.multiSchoolMask & bit) ? multiSchoolAmount : amount;
             if (AddBuildup(state.buildup[i], state.lastBuildMs[i], add, nowMs))
-                state.activeUntilMs[i] = nowMs + ELEMENT_DURATION_MS;
+                activated |= Activate(state.activeUntilMs[i], nowMs + ELEMENT_DURATION_MS, bit, nowMs);
         }
 
         if (!(controlMask & bit))
             continue;
 
-        uint32 duration = ControlDuration(ResonanceStatus(i));
+        uint32 duration = StatusDuration(ResonanceStatus(i));
         if (DR_STATUS_MASK & bit)
         {
             if (nowMs > state.drResetMs[i])
@@ -550,11 +708,13 @@ void ResonanceTeamData::RecordHostileSpell(Unit* target, SpellInfo const* spellI
             state.drResetMs[i] = nowMs + DR_WINDOW_MS;
         }
 
-        state.activeUntilMs[i] = std::max(state.activeUntilMs[i], nowMs + duration);
+        activated |= Activate(state.activeUntilMs[i], nowMs + duration, bit, nowMs);
     }
+
+    return activated;
 }
 
-void ResonanceTeamData::RecordHostileMelee(Unit* target, uint32 nowMs)
+uint32 ResonanceTeamData::RecordHostileMelee(Unit* target, uint32 nowMs)
 {
     ResonanceTargetState& state = TouchTarget(target, nowMs);
 
@@ -562,24 +722,136 @@ void ResonanceTeamData::RecordHostileMelee(Unit* target, uint32 nowMs)
     if (IsBossTarget(target))
         amount = amount * GetResonanceConfig().bossBuildPct / 100.0f;
 
-    if (AddBuildup(state.buildup[RESONANCE_BREAK], state.lastBuildMs[RESONANCE_BREAK], amount, nowMs))
-        state.activeUntilMs[RESONANCE_BREAK] = nowMs + ELEMENT_DURATION_MS;
+    if (!AddBuildup(state.buildup[RESONANCE_BREAK], state.lastBuildMs[RESONANCE_BREAK], amount, nowMs))
+        return 0;
+
+    return Activate(state.activeUntilMs[RESONANCE_BREAK], nowMs + ELEMENT_DURATION_MS,
+        ResonanceBit(RESONANCE_BREAK), nowMs);
 }
 
-void ResonanceTeamData::RecordTeamSpell(SpellInfo const* spellInfo, ResonanceHit hit, uint32 nowMs)
+uint32 ResonanceTeamData::RecordTeamSpell(SpellInfo const* spellInfo, ResonanceHit hit, uint32 nowMs)
 {
     ResonanceSpellProfile const& profile = GetResonanceSpellProfile(spellInfo);
     uint32 const mask = hit == ResonanceHit::Cast ? profile.castTeamMask
                       : hit == ResonanceHit::AuraApplied ? profile.auraTeamMask : 0;
 
+    uint32 activated = 0;
     for (uint8 i = 0; i < RESONANCE_TEAM_STATUS_COUNT; ++i)
         if (mask & ResonanceBit(i))
-            TeamActiveUntilMs[i] = nowMs + TEAM_DURATION_MS;
+            activated |= Activate(TeamActiveUntilMs[i], nowMs + TEAM_DURATION_MS, ResonanceBit(i), nowMs);
+
+    return activated;
 }
 
-void ResonanceTeamData::RecordTeamHeal(ResonanceHit hit, uint32 nowMs)
+uint32 ResonanceTeamData::RecordTeamHeal(ResonanceHit hit, uint32 nowMs)
 {
     float const amount = hit == ResonanceHit::Periodic ? BUILD_PERIODIC : BUILD_DIRECT;
-    if (AddBuildup(TeamBuildup[RESONANCE_TEAM_RECOVERY], TeamLastBuildMs[RESONANCE_TEAM_RECOVERY], amount, nowMs))
-        TeamActiveUntilMs[RESONANCE_TEAM_RECOVERY] = nowMs + TEAM_DURATION_MS;
+    if (!AddBuildup(TeamBuildup[RESONANCE_TEAM_RECOVERY], TeamLastBuildMs[RESONANCE_TEAM_RECOVERY], amount, nowMs))
+        return 0;
+
+    return Activate(TeamActiveUntilMs[RESONANCE_TEAM_RECOVERY], nowMs + TEAM_DURATION_MS,
+        ResonanceBit(RESONANCE_TEAM_RECOVERY), nowMs);
+}
+
+ResonanceRoute const* ResonanceTeamData::FindRoute(uint32 signalKindMask, ObjectGuid targetGuid, uint32 nowMs) const
+{
+    ResonanceTargetState const* state = GetTarget(targetGuid);
+    for (ResonanceRoute const& route : ROUTES)
+    {
+        if (!(signalKindMask & ResonanceBit(route.kind)))
+            continue;
+
+        switch (route.triggerType)
+        {
+            case ResonanceTrigger::Status:
+                if (state && state->IsActive(ResonanceStatus(route.trigger), nowMs))
+                    return &route;
+
+                break;
+            case ResonanceTrigger::TeamStatus:
+                if (IsTeamActive(ResonanceTeamStatus(route.trigger), nowMs))
+                    return &route;
+
+                break;
+            case ResonanceTrigger::AnyElement:
+                for (uint8 i = 0; state && i < RESONANCE_STATUS_COUNT; ++i)
+                    if (IsElementStatus(ResonanceStatus(i)) && state->IsActive(ResonanceStatus(i), nowMs))
+                        return &route;
+
+                break;
+            case ResonanceTrigger::Chain:
+                if (IsChainLive(nowMs) && ChainCount >= route.trigger)
+                    return &route;
+
+                break;
+        }
+    }
+
+    return nullptr;
+}
+
+float ResonanceTeamData::FireSignal(ResonanceRoute const& route, Unit* target, ObjectGuid casterGuid, uint32 spellId,
+    uint32 nowMs)
+{
+    ResonanceConfig const& config = GetResonanceConfig();
+    ResonanceTargetState& state = TouchTarget(target, nowMs);
+
+    if (!IsChainLive(nowMs))
+        ChainCount = 0;
+
+    // Strength is read before the trigger is consumed and the outputs land
+    float multiplier = config.signalMultiplier
+        * (1.0f + config.chainStepPct / 100.0f * std::min<uint32>(ChainCount, config.chainCap));
+    if (state.IsActive(RESONANCE_EXPOSED, nowMs))
+        multiplier *= 1.0f + AMPLIFIER_BONUS;
+
+    if (IsTeamActive(RESONANCE_TEAM_FERVOR, nowMs))
+        multiplier *= 1.0f + AMPLIFIER_BONUS;
+
+    if (IsBossTarget(target) && !state.IsActive(RESONANCE_BREAK, nowMs))
+        multiplier *= BOSS_GATE;
+
+    switch (route.triggerType)
+    {
+        case ResonanceTrigger::Status:
+            state.activeUntilMs[route.trigger] = 0;
+            break;
+        case ResonanceTrigger::TeamStatus:
+            TeamActiveUntilMs[route.trigger] = 0;
+            break;
+        case ResonanceTrigger::AnyElement:
+            for (uint8 i = 0; i < RESONANCE_STATUS_COUNT; ++i)
+                if (IsElementStatus(ResonanceStatus(i)))
+                    state.activeUntilMs[i] = 0;
+
+            break;
+        case ResonanceTrigger::Chain:
+            break;
+    }
+
+    if (route.output < RESONANCE_STATUS_COUNT)
+    {
+        state.buildup[route.output] = 0.0f;
+        state.activeUntilMs[route.output] = nowMs + StatusDuration(route.output);
+    }
+
+    if (route.teamOutput < RESONANCE_TEAM_STATUS_COUNT)
+        TeamActiveUntilMs[route.teamOutput] = nowMs + TEAM_DURATION_MS;
+
+    if (ChainCount < UINT8_MAX)
+        ++ChainCount;
+
+    ChainUntilMs = nowMs + config.windowMs;
+    LastSignalCaster = casterGuid;
+    Pending = { casterGuid, spellId, multiplier, nowMs + RESONANCE_SIGNAL_HIT_WINDOW_MS };
+    LastReadyCaster.Clear();
+    return multiplier;
+}
+
+float ResonanceTeamData::GetSignalMultiplier(ObjectGuid casterGuid, uint32 spellId, uint32 nowMs) const
+{
+    if (Pending.untilMs <= nowMs || Pending.spellId != spellId || Pending.casterGuid != casterGuid)
+        return 1.0f;
+
+    return Pending.multiplier;
 }

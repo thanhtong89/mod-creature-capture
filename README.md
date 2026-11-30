@@ -53,6 +53,8 @@ Capture NPCs and turn them into guardian companions that follow you, fight along
 | `.capture dismiss` | Dismiss your current guardian |
 | `.capture info` | Display information about your captured guardian |
 | `.capture resonance` | Show your team's resonance statuses and those on your selected enemy |
+| `.capture signal <1-8>` | (Target guardian) Make the spell in that slot the guardian's Signal; `0` clears it |
+| `.capture signal` | Fire the Signal that is ready against your selected enemy, or the one your team is fighting (bind it to a macro) |
 
 ## Tesseract Item
 
@@ -80,11 +82,15 @@ Edit `mod_creature_capture.conf` to customize the module:
 | `CreatureCapture.MinCreatureLevel` | 1 | Minimum creature level that can be captured |
 | `CreatureCapture.HealthPct` | 100 | Guardian health % of original creature |
 | `CreatureCapture.DamagePct` | 100 | Guardian damage % of original creature |
-| `CreatureCapture.Resonance.Enable` | 1 | Track resonance statuses built by your guardian team |
+| `CreatureCapture.Resonance.Enable` | 1 | Track resonance statuses built by your guardian team, and Signals |
 | `CreatureCapture.Resonance.OwnerSpellsCount` | 1 | Your own spells, swings, pets and totems count towards the team |
 | `CreatureCapture.Resonance.AoeBuildPct` | 40 | Buildup rate (%) of area spells |
 | `CreatureCapture.Resonance.MultiSchoolPct` | 60 | Buildup rate (%) per school of multi-school spells |
 | `CreatureCapture.Resonance.BossBuildPct` | 50 | Buildup rate (%) against bosses |
+| `CreatureCapture.Resonance.WindowMs` | 4000 | Time after a Signal for the next one to continue the chain |
+| `CreatureCapture.Resonance.SignalMultiplier` | 2.5 | Base Signal multiplier |
+| `CreatureCapture.Resonance.ChainStepPct` | 15 | Bonus (%) per earlier chain link |
+| `CreatureCapture.Resonance.ChainCap` | 5 | Most chain links counted for that bonus |
 
 ## How It Works
 

@@ -61,12 +61,16 @@ CreatureCapture.LeechPct = 2
 ###################################################################################################
 #   RESONANCE
 #   Guardians (and optionally their owner) build statuses on enemies and on their own team from
-#   the schools, mechanics and effects of the spells they use. Statuses currently only track and
-#   can be inspected with `.capture resonance`; they do not change combat yet.
-#   Statuses are only tracked on creatures that are not player-controlled.
+#   the schools, mechanics and effects of the spells they use (inspect with `.capture resonance`).
+#   A guardian with a designated Signal spell (`.capture signal <spell slot>`) can fire it with
+#   `.capture signal` while a status its Signal reacts with is active: the guardian steps in,
+#   casts the spell instantly at a multiplied strength, consumes that status and leaves a new one
+#   that the next guardian's Signal can chain from.
+#   Statuses are only tracked, and Signals only fire, against creatures that are not
+#   player-controlled.
 ###################################################################################################
 
-# Enable resonance status tracking
+# Enable resonance status tracking and Signals
 # Default: 1 (enabled)
 CreatureCapture.Resonance.Enable = 1
 
@@ -90,3 +94,27 @@ CreatureCapture.Resonance.MultiSchoolPct = 60
 # Range: 1-100 (an out-of-range value is rejected and the default is used)
 # Default: 50
 CreatureCapture.Resonance.BossBuildPct = 50
+
+# Time (ms) after a Signal in which the next Signal continues the chain. Each link raises the
+# strength of the next Signal; a Signal fired after the window starts a new chain. Consecutive
+# Signals in a chain have to come from different guardians.
+# Range: 1000-30000 (an out-of-range value is rejected and the default is used)
+# Default: 4000
+CreatureCapture.Resonance.WindowMs = 4000
+
+# Base damage, heal or absorb multiplier of a Signal, before chain and amplifier bonuses.
+# Exposed on the target and Fervor on the team add 25% each; against a boss whose Break status is
+# not active a Signal does half.
+# Range: 1-10 (an out-of-range value is rejected and the default is used)
+# Default: 2.5
+CreatureCapture.Resonance.SignalMultiplier = 2.5
+
+# Bonus (%) to a Signal's multiplier for each earlier link in the current chain
+# Range: 0-100 (an out-of-range value is rejected and the default is used)
+# Default: 15
+CreatureCapture.Resonance.ChainStepPct = 15
+
+# Most chain links counted for the ChainStepPct bonus; longer chains keep this bonus
+# Range: 0-20 (an out-of-range value is rejected and the default is used)
+# Default: 5
+CreatureCapture.Resonance.ChainCap = 5
