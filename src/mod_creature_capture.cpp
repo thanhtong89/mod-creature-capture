@@ -12,8 +12,10 @@
 #include "Config.h"
 #include "Creature.h"
 #include "CreatureAI.h"
+#include "CreatureCapture.h"
 #include "DatabaseEnv.h"
 #include "DataMap.h"
+#include "DBCStores.h"
 #include "ItemScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
@@ -30,7 +32,6 @@
 #include "TemporarySummon.h"
 #include "Unit.h"
 #include "WorldPacket.h"
-#include "DBCStores.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -3640,6 +3641,7 @@ public:
             { "swap",       HandleSwapCommand,           SEC_PLAYER,        Console::No },
             { "feed",       HandleFeedCommand,           SEC_PLAYER,        Console::No },
             { "feedpreview", HandleFeedPreviewCommand,   SEC_PLAYER,        Console::No },
+            { "resonance",  HandleResonanceDebugCommand, SEC_PLAYER,        Console::No },
         };
 
         static ChatCommandTable commandTable =
@@ -5130,24 +5132,41 @@ public:
 // ============================================================================
 
 // Helper: find the GuardianSlotData for a unit if it's a captured guardian
-static GuardianSlotData* FindGuardianSlot(Unit const* unit)
+Player* GetCapturedGuardianOwner(Unit const* unit)
 {
     if (!unit || !unit->IsCreature())
         return nullptr;
 
-    Creature const* creature = unit->ToCreature();
-    CapturedGuardianAI const* ai = dynamic_cast<CapturedGuardianAI const*>(creature->AI());
-    if (!ai)
+    if (!dynamic_cast<CapturedGuardianAI const*>(unit->ToCreature()->AI()))
         return nullptr;
 
-    ObjectGuid ownerGuid = creature->GetOwnerGUID();
+    ObjectGuid ownerGuid = unit->GetOwnerGUID();
     if (ownerGuid.IsEmpty())
         return nullptr;
 
-    Player* owner = ObjectAccessor::GetPlayer(*creature, ownerGuid);
+    return ObjectAccessor::GetPlayer(*unit, ownerGuid);
+}
+
+bool HasActiveCapturedGuardian(Player* player)
+{
+    CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian");
+    if (!data)
+        return false;
+
+    for (GuardianSlotData const& slot : data->slots)
+        if (slot.IsActive())
+            return true;
+
+    return false;
+}
+
+static GuardianSlotData* FindGuardianSlot(Unit const* unit)
+{
+    Player* owner = GetCapturedGuardianOwner(unit);
     if (!owner)
         return nullptr;
 
+    CapturedGuardianAI const* ai = static_cast<CapturedGuardianAI const*>(unit->ToCreature()->AI());
     CapturedGuardianData* data = owner->CustomData.GetDefault<CapturedGuardianData>("CapturedGuardian");
     uint8 slotIdx = ai->GetSlotIndex();
     if (slotIdx >= MAX_GUARDIAN_SLOTS)

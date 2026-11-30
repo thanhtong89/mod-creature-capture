@@ -57,3 +57,36 @@ CreatureCapture.LeechChance = 10
 # Percentage of mob's stat to leech on success
 # Default: 2
 CreatureCapture.LeechPct = 2
+
+###################################################################################################
+#   RESONANCE
+#   Guardians (and optionally their owner) build statuses on enemies and on their own team from
+#   the schools, mechanics and effects of the spells they use. Statuses currently only track and
+#   can be inspected with `.capture resonance`; they do not change combat yet.
+#   Statuses are only tracked on creatures that are not player-controlled.
+###################################################################################################
+
+# Enable resonance status tracking
+# Default: 1 (enabled)
+CreatureCapture.Resonance.Enable = 1
+
+# Count the owner's own spells, melee swings, pets and totems towards their guardian team's
+# statuses. Only applies while the owner has at least one guardian summoned. Heals between any
+# two team members count regardless of this setting.
+# Default: 1 (enabled)
+CreatureCapture.Resonance.OwnerSpellsCount = 1
+
+# Buildup rate (%) of area-of-effect spells, applied to every target they hit
+# Range: 1-100 (an out-of-range value is rejected and the default is used)
+# Default: 40
+CreatureCapture.Resonance.AoeBuildPct = 40
+
+# Buildup rate (%) for each school of a multi-school spell (Frostfire, Shadowflame, ...)
+# Range: 1-100 (an out-of-range value is rejected and the default is used)
+# Default: 60
+CreatureCapture.Resonance.MultiSchoolPct = 60
+
+# Buildup rate (%) against world and dungeon bosses
+# Range: 1-100 (an out-of-range value is rejected and the default is used)
+# Default: 50
+CreatureCapture.Resonance.BossBuildPct = 50
