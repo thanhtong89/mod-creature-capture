@@ -336,12 +336,21 @@ for i = 1, NUM_SPELL_SLOTS do
     numLabel:SetText(i)
     numLabel:SetTextColor(0.7, 0.7, 0.7, 0.5)
 
-    -- Signal marker: a star below the slot holding the guardian's Signal spell
-    local star = slotBtn:CreateTexture(nil, "OVERLAY")
-    star:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+    -- Signal marker: a star below the slot holding the guardian's Signal spell; hover it for the Signal guide
+    local star = CreateFrame("Frame", nil, slotBtn)
     star:SetWidth(14)
     star:SetHeight(14)
     star:SetPoint("TOP", slotBtn, "BOTTOM", 0, -2)
+    local starTex = star:CreateTexture(nil, "OVERLAY")
+    starTex:SetAllPoints()
+    starTex:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+    star:EnableMouse(true)
+    star:SetScript("OnEnter", function(self)
+        if CreatureCapture.ShowSignalGuide then
+            CreatureCapture.ShowSignalGuide(self)
+        end
+    end)
+    star:SetScript("OnLeave", function() GameTooltip:Hide() end)
     star:Hide()
     slotBtn.signalStar = star
 

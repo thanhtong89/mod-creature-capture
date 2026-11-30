@@ -473,6 +473,108 @@ function CC.OnResonanceMessage(msg)
 end
 
 -- ============================================================================
+-- Signal guide (hover the Signal star in the guardian spellbook)
+-- ============================================================================
+
+-- Must match the ROUTES table in Resonance.cpp (and the README table). Rows are tried in order; first match wins.
+-- { Signal, reacts with, reaction, effect, leaves }
+local GUIDE_ROUTES = {
+    { "Physical", "Chill", "Shatter", "+50%", "Bleed" },
+    { "Physical", "Stagger", "Crush", "ignores armor", "Break" },
+    { "Physical", "Distracted", "Ambush", "+50%", "Bleed" },
+    { "Fire", "Poison", "Combust", "8 yd splash 40%, Poisoned take full", "Burn" },
+    { "Fire", "Bleed", "Cauterize", "your bleeds burst as fire", "Burn" },
+    { "Fire", "Flux", "Flare", "+35%", "Burn" },
+    { "Frost", "Burn", "Thermal Shock", "+75%", "Chill" },
+    { "Frost", "Airborne", "Flash Freeze", "root 3s", "Stagger" },
+    { "Frost", "Shock", "Superconduct", "+20% physical taken 6s", "Exposed" },
+    { "Nature", "Chill", "Conduct", "arcs to 2 enemies for 50%", "Shock" },
+    { "Nature", "Pinned", "Overgrowth", "thorns 15%/s while rooted", "Poison" },
+    { "Nature", "Airborne", "Skybolt", "second strike 50%", "Shock" },
+    { "Shadow", "Terror", "Nightmare", "+40%, fears last 3s longer", "Blight" },
+    { "Shadow", "Bleed", "Hemorrhage", "heals you 30% of hit", "Blight" },
+    { "Shadow", "Radiance", "Eclipse", "+10% per chain link", "Muted" },
+    { "Arcane", "Muted", "Overload", "8 yd splash 40%", "Flux" },
+    { "Arcane", "any element", "Prismatic", "+20% per element used (max 3)", "Flux" },
+    { "Holy", "Blight", "Purge", "+20%, team healed 10% of hit", "Radiance" },
+    { "Holy", "Recovery", "Smite", "+half of team's recent healing", "Ward" },
+    { "Heal", "chain 2+", "Encore", "heals whole team for half", "Ward" },
+    { "Absorb", "Ward", "Bulwark", "shield bursts for half its size", "Stagger" },
+}
+
+-- Where statuses come from (see Resonance.cpp classification)
+local GUIDE_SOURCES = {
+    { "Burn", "Fire" },
+    { "Chill", "Frost, slows" },
+    { "Shock / Poison", "Nature hits / Nature DoTs" },
+    { "Break / Bleed", "Physical hits, armor shred / bleeds" },
+    { "Blight", "Shadow, drains, diseases" },
+    { "Flux", "Arcane, mana drains" },
+    { "Radiance", "Holy" },
+    { "Stagger", "stuns, incapacitates" },
+    { "Pinned", "roots" },
+    { "Airborne", "knockbacks" },
+    { "Terror", "fears, confuses, charms" },
+    { "Muted", "silences, interrupts, disarms" },
+    { "Exposed", "damage taken up, resists or stats down" },
+    { "Distracted", "taunts" },
+    { "Recovery", "heals (team)" },
+    { "Ward", "shields, damage reduction (team)" },
+    { "Fervor", "haste, damage buffs (team)" },
+}
+
+local SIGNAL_COLORS = {
+    Physical = "c0a070", Fire = "ff6020", Frost = "80c0ff", Nature = "60d040", Shadow = "a060a0",
+    Arcane = "ff80ff", Holy = "ffe080", Heal = "40ff80", Absorb = "80d0ff",
+}
+
+local statusColorByName = {}
+for i = 0, STATUS_COUNT - 1 do
+    statusColorByName[STATUS_NAMES[i]] = STATUS_COLORS[i]
+end
+for i = 0, TEAM_STATUS_COUNT - 1 do
+    statusColorByName[TEAM_STATUS_NAMES[i]] = TEAM_STATUS_COLORS[i]
+end
+
+local function ColorStatus(name)
+    local color = statusColorByName[name]
+    return color and ("|cff" .. color .. name .. "|r") or name
+end
+
+function CC.ShowSignalGuide(owner)
+    GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+    GameTooltip:AddLine("Signal Guide", 1, 0.82, 0)
+    GameTooltip:AddLine("When the target has a status the Signal reacts with, press Signal: the guardian casts it "
+        .. "instantly at extra strength, uses up the status and leaves a new one for the next Signal.",
+        0.8, 0.8, 0.8, true)
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddDoubleLine("Signal + status: Reaction", "Effect  >  leaves", 1, 0.82, 0, 1, 0.82, 0)
+
+    local lastSignal
+    for _, r in ipairs(GUIDE_ROUTES) do
+        local signal = r[1] ~= lastSignal and ("|cff" .. SIGNAL_COLORS[r[1]] .. r[1] .. "|r") or "      "
+        lastSignal = r[1]
+        GameTooltip:AddDoubleLine(
+            signal .. " + " .. ColorStatus(r[2]) .. ": |cffffffff" .. r[3] .. "|r",
+            r[4] .. "  >  " .. ColorStatus(r[5]),
+            0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+    end
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Statuses come from", 1, 0.82, 0)
+    for _, s in ipairs(GUIDE_SOURCES) do
+        local a, b = strsplit("/", s[1])
+        local name = ColorStatus(strtrim(a)) .. (b and (" / " .. ColorStatus(strtrim(b))) or "")
+        GameTooltip:AddDoubleLine(name, s[2], 1, 1, 1, 0.8, 0.8, 0.8)
+    end
+
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine("Each link within the chain window is stronger; links must come from different guardians. "
+        .. "Exposed and Fervor add 25% each. Bosses take half until Break is active.", 0.6, 0.6, 0.6, true)
+    GameTooltip:Show()
+end
+
+-- ============================================================================
 -- Events
 -- ============================================================================
 

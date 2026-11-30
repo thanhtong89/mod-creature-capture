@@ -107,15 +107,15 @@ Your guardians' spells (and yours) build **statuses** on enemies from their scho
 Burn, Frost and slows build Chill, stuns apply Stagger, roots Pinned, knockbacks Airborne, and so on. Heals build
 Recovery on your team, shields Ward, and haste or damage buffs Fervor. Check them with `.capture resonance`.
 
-Give each guardian a **Signal**: right-click a spell in its spellbook (a star marks the Signal; right-click it again
-to clear), or target the guardian and use `.capture signal <spell slot>`. When a status that Signal reacts
-with is active you get a "Signal ready" message; press your `.capture signal` macro and that guardian steps in and
-casts it instantly at extra strength. The Signal uses up the status and leaves a new one, which another guardian's
-Signal can react with. Each link fired within the chain window makes the next one stronger, and consecutive links
-have to come from different guardians, so build a team whose Signals feed each other. Guardians never fire Signals on
-their own, but when choosing among their spells they favour ones that build a status a teammate's Signal (or their
-own) is waiting for. A guardian still uses its Signal spell in its normal rotation; firing the Signal ignores the
-spell's cooldown and then starts it again.
+Give each guardian a **Signal**: right-click a spell in its spellbook (a star marks the Signal, and hovering it shows a
+guide to every reaction; right-click it again to clear), or target the guardian and use `.capture signal <spell slot>`.
+When a status that Signal reacts with is active you get a "Signal ready" message; press your `.capture signal` macro and
+that guardian steps in and casts it instantly at extra strength. The Signal uses up the status and leaves a new one,
+which another guardian's Signal can react with. Each link fired within the chain window makes the next one stronger, and
+consecutive links have to come from different guardians, so build a team whose Signals feed each other. Guardians never
+fire Signals on their own, but when choosing among their spells they favour ones that build a status a teammate's Signal
+(or their own) is waiting for. A guardian still uses its Signal spell in its normal rotation; firing the Signal ignores
+the spell's cooldown and then starts it again.
 
 | Signal | Reacts with | Reaction | Effect | Leaves |
 |---|---|---|---|---|
