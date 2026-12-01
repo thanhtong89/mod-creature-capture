@@ -518,7 +518,7 @@ end
 
 local function ParseSlotInfo(payload)
     -- RSLOT:<slot>:<signal spell>:<applies>:<team applies>:<triggers>:<team triggers>:<flags>:<leaves>:<team leaves>:
-    --       <signal spell slot 1-8, 0 = none>
+    --       <signal spell slot 1-8, 0 = none>:<signal kinds>
     local parts = { strsplit(":", payload) }
     local slot = tonumber(parts[2])
     if not slot or slot < 0 or slot >= MAX_SLOTS then
@@ -534,6 +534,7 @@ local function ParseSlotInfo(payload)
         flags = tonumber(parts[8]) or 0,
         leaves = tonumber(parts[9]) or 0,
         teamLeaves = tonumber(parts[10]) or 0,
+        kinds = tonumber(parts[12]),
     }
     guardians[slot].signalSlot = tonumber(parts[11]) or 0
     RefreshSpellbook()
@@ -687,31 +688,99 @@ local function ColorStatus(name)
     return color and ("|cff" .. color .. name .. "|r") or name
 end
 
-function CC.ShowSignalGuide(owner)
+-- Must match ResonanceSignalKind order in Resonance.h
+local SIGNAL_KIND_BITS = {
+    Physical = 0, Fire = 1, Frost = 2, Nature = 3, Shadow = 4, Arcane = 5, Holy = 6, Heal = 7, Absorb = 8,
+}
+
+local statusIdByName, teamStatusIdByName = {}, {}
+for i = 0, STATUS_COUNT - 1 do
+    statusIdByName[STATUS_NAMES[i]] = i
+end
+for i = 0, TEAM_STATUS_COUNT - 1 do
+    teamStatusIdByName[TEAM_STATUS_NAMES[i]] = i
+end
+
+-- Names of the summoned guardians whose spells or Signals build this trigger; the Signal's own guardian is marked
+local function TeamBuilders(trigger, ownSlot)
+    local names = {}
+    for j = 0, MAX_SLOTS - 1 do
+        local info = slotInfo[j]
+        if info and IsSummoned(j) then
+            local enemyMask = bit.bor(info.applies, info.leaves)
+            local teamMask = bit.bor(info.teamApplies, info.teamLeaves)
+            local builds
+            if trigger == "any element" then
+                builds = bit.band(enemyMask, ELEMENT_MASK) ~= 0
+            elseif statusIdByName[trigger] then
+                builds = HasBit(enemyMask, statusIdByName[trigger])
+            elseif teamStatusIdByName[trigger] then
+                builds = HasBit(teamMask, teamStatusIdByName[trigger])
+            end
+            if builds then
+                local g = guardians[j]
+                local name = g.guardianName ~= "" and g.guardianName or ("Guardian " .. (j + 1))
+                table.insert(names, j == ownSlot and (name .. " (itself)") or name)
+            end
+        end
+    end
+    return names
+end
+
+-- slot: the guardian whose Signal star is hovered. Shows only that Signal's reactions, who on the team sets each up,
+-- and where those statuses come from; holding Shift (or an unknown Signal) shows every reaction.
+function CC.ShowSignalGuide(owner, slot)
+    local info = slot and slotInfo[slot]
+    local kinds = info and info.kinds
+    local showAll = IsShiftKeyDown() or not kinds or kinds == 0
+
     GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-    GameTooltip:AddLine("Signal Guide", 1, 0.82, 0)
-    GameTooltip:AddLine("When the target has a status the Signal reacts with, press Signal: the guardian casts it "
+    local spellName = info and info.signalSpell ~= 0 and GetSpellInfo(info.signalSpell)
+    GameTooltip:AddLine(spellName and not showAll and (spellName .. " - Signal") or "Signal Guide", 1, 0.82, 0)
+    GameTooltip:AddLine("When the target has a status the Signal reacts with, fire it: the guardian casts it "
         .. "instantly at extra strength, uses up the status and leaves a new one for the next Signal.",
         0.8, 0.8, 0.8, true)
     GameTooltip:AddLine(" ")
     GameTooltip:AddDoubleLine("Signal + status: Reaction", "Effect  >  leaves", 1, 0.82, 0, 1, 0.82, 0)
 
+    local shownTriggers = {}
     local lastSignal
     for _, r in ipairs(GUIDE_ROUTES) do
-        local signal = r[1] ~= lastSignal and ("|cff" .. SIGNAL_COLORS[r[1]] .. r[1] .. "|r") or "      "
-        lastSignal = r[1]
-        GameTooltip:AddDoubleLine(
-            signal .. " + " .. ColorStatus(r[2]) .. ": |cffffffff" .. r[3] .. "|r",
-            r[4] .. "  >  " .. ColorStatus(r[5]),
-            0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+        if showAll or HasBit(kinds, SIGNAL_KIND_BITS[r[1]]) then
+            local signal = r[1] ~= lastSignal and ("|cff" .. SIGNAL_COLORS[r[1]] .. r[1] .. "|r") or "      "
+            lastSignal = r[1]
+            GameTooltip:AddDoubleLine(
+                signal .. " + " .. ColorStatus(r[2]) .. ": |cffffffff" .. r[3] .. "|r",
+                r[4] .. "  >  " .. ColorStatus(r[5]),
+                0.8, 0.8, 0.8, 0.8, 0.8, 0.8)
+            shownTriggers[r[2]] = true
+
+            if not showAll and r[2] ~= "chain 2+" then
+                local builders = TeamBuilders(r[2], slot)
+                if #builders > 0 then
+                    GameTooltip:AddLine("      set up by " .. table.concat(builders, ", "), 0.4, 0.8, 0.4)
+                else
+                    GameTooltip:AddLine("      none of your guardians sets this up", 0.8, 0.4, 0.4)
+                end
+            end
+        end
     end
 
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("Statuses come from", 1, 0.82, 0)
     for _, s in ipairs(GUIDE_SOURCES) do
         local a, b = strsplit("/", s[1])
-        local name = ColorStatus(strtrim(a)) .. (b and (" / " .. ColorStatus(strtrim(b))) or "")
-        GameTooltip:AddDoubleLine(name, s[2], 1, 1, 1, 0.8, 0.8, 0.8)
+        a, b = strtrim(a), b and strtrim(b)
+        local isElement = (statusIdByName[a] or 99) < 8 or (b and (statusIdByName[b] or 99) < 8)
+        if showAll or shownTriggers[a] or (b and shownTriggers[b]) or (shownTriggers["any element"] and isElement) then
+            local name = ColorStatus(a) .. (b and (" / " .. ColorStatus(b)) or "")
+            GameTooltip:AddDoubleLine(name, s[2], 1, 1, 1, 0.8, 0.8, 0.8)
+        end
+    end
+
+    if not showAll then
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Hold Shift while hovering to see every reaction.", 0.5, 0.5, 0.5)
     end
 
     GameTooltip:AddLine(" ")

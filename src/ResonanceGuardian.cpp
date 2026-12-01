@@ -936,14 +936,14 @@ std::string BuildResonanceSlotPayload(uint32 const* spells, uint8 spellCount, ui
     }
 
     uint32 const signalSpell = signalSlot < spellCount ? spells[signalSlot] : 0;
-    ResonanceRouteSummary const routes = GetResonanceRouteSummary(
-        GetResonanceSpellProfile(sSpellMgr->GetSpellInfo(signalSpell)).signalKindMask);
+    uint32 const signalKinds = GetResonanceSpellProfile(sSpellMgr->GetSpellInfo(signalSpell)).signalKindMask;
+    ResonanceRouteSummary const routes = GetResonanceRouteSummary(signalKinds);
 
     // <signal spell>:<applies>:<team applies>:<triggers>:<team triggers>:<flags 1=any element 2=chain>:<leaves>:
-    // <team leaves>:<signal spell slot 1-8, 0 = none>
-    return Acore::StringFormat("{}:{}:{}:{}:{}:{}:{}:{}:{}", signalSpell, applies, teamApplies, routes.triggers,
+    // <team leaves>:<signal spell slot 1-8, 0 = none>:<signal kinds, ResonanceBit(ResonanceSignalKind) set>
+    return Acore::StringFormat("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", signalSpell, applies, teamApplies, routes.triggers,
         routes.teamTriggers, (routes.anyElement ? 1 : 0) | (routes.chain ? 2 : 0), routes.leaves, routes.teamLeaves,
-        signalSpell ? signalSlot + 1 : 0);
+        signalSpell ? signalSlot + 1 : 0, signalKinds);
 }
 
 bool HandleResonanceDebugCommand(ChatHandler* handler)

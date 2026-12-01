@@ -144,5 +144,32 @@ check("K b2 dim after RSTATE", b2.alpha, 0.6)
 CreatureCapture_FireGuardianSignal(1)
 check("K keybind", sent[#sent], ".capture fire 1")
 
+-- L: Signal guide shows only the hovered Signal's reactions, and who sets each up
+local lines = {}
+GameTooltip.AddLine = function(_, t) table.insert(lines, t) end
+GameTooltip.AddDoubleLine = function(_, l, r) table.insert(lines, l .. " | " .. r) end
+local function guideText(slot, shift)
+    lines = {}
+    IsShiftKeyDown = function() return shift end
+    CC.ShowSignalGuide(UIParent, slot)
+    return table.concat(lines, "\n")
+end
+CC.guardians[0].guardianName = "Wolf"
+CC.guardians[2].guardianName = "Imp"
+-- Wolf: Holy Signal (kinds bit 6 = 64), its spells apply Burn (bit 0); Imp applies Stagger (bit 9 = 512)
+msg("RSLOT:0:133:1:0:0:0:0:0:0:3:64")
+msg("RSLOT:2:585:512:0:0:0:0:0:0:1:2")
+local g = guideText(0, false)
+check("L holy rows only", g:find("Exorcised") ~= nil and g:find("Penance") ~= nil and g:find("Shatter") == nil, true)
+check("L burn set up by itself", g:find("set up by Wolf %(itself%)") ~= nil, true)
+check("L stagger set up by Imp", g:find("set up by Imp") ~= nil, true)
+check("L blight nobody", g:find("none of your guardians") ~= nil, true)
+check("L sources filtered", g:find("knockbacks") == nil and g:find("stuns") ~= nil, true)
+local all = guideText(0, true)
+check("L shift shows all", all:find("Shatter") ~= nil and all:find("set up by") == nil, true)
+-- Imp: Fire Signal (kinds 2) with no RSLOT kinds from an old server -> everything
+msg("RSLOT:3:585:0:0:0:0:0:0:0:1")
+check("L unknown kinds shows all", guideText(3, false):find("Shatter") ~= nil, true)
+
 print(fails == 0 and "ALL PASSED" or (fails .. " FAILED"))
 os.exit(fails == 0 and 0 or 1)

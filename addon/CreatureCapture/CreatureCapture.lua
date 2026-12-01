@@ -347,7 +347,7 @@ for i = 1, NUM_SPELL_SLOTS do
     star:EnableMouse(true)
     star:SetScript("OnEnter", function(self)
         if CreatureCapture.ShowSignalGuide then
-            CreatureCapture.ShowSignalGuide(self)
+            CreatureCapture.ShowSignalGuide(self, selectedSlot)
         end
     end)
     star:SetScript("OnLeave", function() GameTooltip:Hide() end)
