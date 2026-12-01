@@ -35,8 +35,10 @@
 #include "WorldPacket.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <iomanip>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -152,12 +154,17 @@ static uint32 CalculateResourceSwitchCost(uint8 level)
     return static_cast<uint32>(cost * 10000); // gold to copper
 }
 
-// Cost in copper to preserve a slot's progress on release: floor(0.5 * 1.1^level) gold.
-// Returns 0 for very low levels (effectively free).
-static uint32 CalculatePreserveCost(uint8 level)
+// Formats a copper amount as "Xg Ys Zc", omitting zero parts ("0c" if all are zero).
+static std::string FormatMoney(uint32 copper)
 {
-    uint32 gold = static_cast<uint32>(std::floor(0.5 * std::pow(1.1, static_cast<double>(level))));
-    return gold * 10000;
+    std::string out;
+    if (uint32 gold = copper / 10000)
+        out += std::to_string(gold) + "g";
+    if (uint32 silver = (copper % 10000) / 100)
+        out += (out.empty() ? "" : " ") + std::to_string(silver) + "s";
+    if (uint32 rest = copper % 100)
+        out += (out.empty() ? "" : " ") + std::to_string(rest) + "c";
+    return out.empty() ? "0c" : out;
 }
 
 // ============================================================================
@@ -429,9 +436,29 @@ struct GuardianSlotData
             || bonusResFrost != 0 || bonusResShadow != 0 || bonusResArcane != 0;
     }
 
+    // Sum of all accumulated bonus stat points, regardless of stat type.
+    uint32 TotalBonusPoints() const
+    {
+        int64 total = int64(bonusStrength) + bonusAgility + bonusIntellect + bonusStamina
+            + bonusAttackPower + bonusSpellPower + bonusCritRating + bonusDodgeRating
+            + bonusParryRating + bonusHasteRating + bonusHitRating + bonusArmorPenRating
+            + bonusExpertiseRating + bonusBlockRating + bonusBlockValue
+            + bonusArmor + int64(std::lround(bonusWeaponDmg))
+            + bonusResHoly + bonusResFire + bonusResNature + bonusResFrost + bonusResShadow + bonusResArcane;
+        return total > 0 ? static_cast<uint32>(std::min<int64>(total, std::numeric_limits<uint32>::max())) : 0;
+    }
+
     bool IsOccupied() const { return guardianEntry != 0; }
     bool IsActive()   const { return !guardianGuid.IsEmpty(); }
 };
+
+// Cost in copper to preserve a slot's progress on release: 1 silver per accumulated bonus stat point.
+static uint32 CalculatePreserveCost(GuardianSlotData const& slot)
+{
+    constexpr uint32 COPPER_PER_POINT = 100;
+    uint64 cost = uint64(slot.TotalBonusPoints()) * COPPER_PER_POINT;
+    return static_cast<uint32>(std::min<uint64>(cost, MAX_MONEY_AMOUNT));
+}
 
 class CapturedGuardianData : public DataMap::Base
 {
@@ -4886,15 +4913,10 @@ public:
                 CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(s.guardianEntry);
                 std::string name = cInfo ? cInfo->Name : "Guardian";
 
-                uint32 preserveCost = CalculatePreserveCost(player->GetLevel());
-                std::string preserveLabel;
-                if (preserveCost == 0)
-                    preserveLabel = "Preserve slot progress (free) — new guardian inherits spells & stats";
-                else
-                {
-                    uint32 gold = preserveCost / 10000;
-                    preserveLabel = "Preserve slot progress (" + std::to_string(gold) + "g) — new guardian inherits spells & stats";
-                }
+                uint32 preserveCost = CalculatePreserveCost(s);
+                std::string preserveLabel = "Preserve slot progress ("
+                    + (preserveCost == 0 ? std::string("free") : FormatMoney(preserveCost))
+                    + ") — new guardian inherits spells & stats";
 
                 ClearGossipMenuFor(player);
                 AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, preserveLabel,
@@ -4916,12 +4938,11 @@ public:
                 if (!s.IsOccupied())
                     return;
 
-                uint32 preserveCost = CalculatePreserveCost(player->GetLevel());
-                if (player->GetMoney() < preserveCost)
+                uint32 preserveCost = CalculatePreserveCost(s);
+                if (!player->HasEnoughMoney(preserveCost))
                 {
-                    uint32 gold = preserveCost / 10000;
                     ChatHandler(player->GetSession()).PSendSysMessage(
-                        "|cffff0000[Tesseract]|r Not enough gold. Cost: {}g.", gold);
+                        "|cffff0000[Tesseract]|r Not enough money. Cost: {}.", FormatMoney(preserveCost));
                     return;
                 }
 
