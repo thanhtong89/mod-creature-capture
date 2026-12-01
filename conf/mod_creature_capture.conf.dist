@@ -99,8 +99,8 @@ CreatureCapture.Resonance.BossBuildPct = 50
 # strength of the next Signal; a Signal fired after the window starts a new chain. Consecutive
 # Signals in a chain have to come from different guardians.
 # Range: 1000-30000 (an out-of-range value is rejected and the default is used)
-# Default: 4000
-CreatureCapture.Resonance.WindowMs = 4000
+# Default: 10000
+CreatureCapture.Resonance.WindowMs = 10000
 
 # Base damage, heal or absorb multiplier of a Signal, before chain and amplifier bonuses.
 # Exposed on the target and Fervor on the team add 25% each; against a boss whose Break status is

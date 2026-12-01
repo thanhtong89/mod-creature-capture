@@ -32,7 +32,10 @@ local FLAG_CHAIN = 2
 -- Per slot: Signal spell and status masks from RSLOT
 local slotInfo = {}
 -- Latest RSTATE snapshot
-local state = { chain = 0, chainDs = 0, readySlot = -1, readyReaction = "", team = {}, target = {}, targetName = "" }
+-- ready: guardian slot -> reaction, for every guardian whose Signal can fire now
+local state = {
+    chain = 0, chainDs = 0, readySlot = -1, readyReaction = "", ready = {}, team = {}, target = {}, targetName = "",
+}
 
 local function HasBit(mask, bit_index)
     return bit.band(mask, bit.lshift(1, bit_index)) ~= 0
@@ -211,14 +214,111 @@ for i = 0, MAX_SLOTS - 1 do
     f.signalGlow = glow
 end
 
+-- ============================================================================
+-- Per-guardian Signal button beside each guardian frame
+-- ============================================================================
+
+local guardianSignalButtons = {}
+
+-- Bound to keys in Key Bindings > Creature Capture (Bindings.xml), and to the buttons beside the guardian frames
+function CreatureCapture_FireGuardianSignal(slot)
+    SendChatMessage(".capture fire " .. slot, "SAY")
+end
+
+for i = 0, MAX_SLOTS - 1 do
+    local f = guardianFrames[i]
+    local b = CreateFrame("Button", "CaptureGuardianSignalButton" .. i, f)
+    b:SetWidth(30)
+    b:SetHeight(30)
+    b:SetPoint("RIGHT", f, "LEFT", -6, 0)
+    b:RegisterForClicks("LeftButtonUp")
+
+    local icon = b:CreateTexture(nil, "ARTWORK")
+    icon:SetAllPoints()
+    icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b.icon = icon
+
+    local border = b:CreateTexture(nil, "OVERLAY")
+    border:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
+    border:SetBlendMode("ADD")
+    border:SetWidth(54)
+    border:SetHeight(54)
+    border:SetPoint("CENTER")
+    border:SetVertexColor(1, 0.8, 0.1)
+    border:Hide()
+    b.glow = border
+
+    local label = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    label:SetPoint("RIGHT", b, "LEFT", -4, 0)
+    label:SetJustifyH("RIGHT")
+    b.label = label
+
+    b:SetScript("OnClick", function()
+        CreatureCapture_FireGuardianSignal(i + 1)
+    end)
+    b:SetScript("OnEnter", function(self)
+        local info = slotInfo[i]
+        local g = guardians[i]
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:AddLine((g.guardianName ~= "" and g.guardianName or "Guardian") .. " - Signal", 1, 0.82, 0)
+        local spellName = info and GetSpellInfo(info.signalSpell)
+        if spellName then
+            GameTooltip:AddLine(spellName, 1, 1, 1)
+        end
+        if state.ready[i] then
+            GameTooltip:AddLine("Ready: " .. state.ready[i] .. ". Click to fire.", 0.4, 1, 0.4)
+        else
+            GameTooltip:AddLine("Not ready against your target.", 0.6, 0.6, 0.6)
+        end
+        if info then
+            GameTooltip:AddLine("Reacts with: " .. TriggerText(info), 0.8, 0.8, 0.8, true)
+        end
+        GameTooltip:AddLine("Bind a key: Key Bindings > Creature Capture.", 0.5, 0.5, 0.5, true)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    b:Hide()
+    guardianSignalButtons[i] = b
+end
+
+local function RefreshGuardianSignalButtons()
+    for i = 0, MAX_SLOTS - 1 do
+        local b = guardianSignalButtons[i]
+        local info = slotInfo[i]
+        local spellIcon = info and info.signalSpell ~= 0 and select(3, GetSpellInfo(info.signalSpell))
+        if spellIcon and IsSummoned(i) then
+            b.icon:SetTexture(spellIcon)
+            local reaction = state.ready[i]
+            if reaction then
+                b.icon:SetDesaturated(false)
+                b.icon:SetVertexColor(1, 1, 1)
+                b:SetAlpha(1)
+                b.glow:Show()
+                b.label:SetText(reaction)
+            else
+                if not b.icon:SetDesaturated(true) then
+                    b.icon:SetVertexColor(0.5, 0.5, 0.5)
+                end
+                b:SetAlpha(0.6)
+                b.glow:Hide()
+                b.label:SetText("")
+            end
+            b:Show()
+        else
+            b:Hide()
+        end
+    end
+end
+
 local function RefreshGlows()
     for i = 0, MAX_SLOTS - 1 do
-        if state.readySlot == i and IsSummoned(i) then
+        if state.ready[i] and IsSummoned(i) then
             guardianFrames[i].signalGlow:Show()
         else
             guardianFrames[i].signalGlow:Hide()
         end
     end
+    RefreshGuardianSignalButtons()
 end
 
 -- ============================================================================
@@ -438,11 +538,17 @@ local function ParseSlotInfo(payload)
     guardians[slot].signalSlot = tonumber(parts[11]) or 0
     RefreshSpellbook()
     RefreshPanel()
+    RefreshGlows()
 end
 
 local function ParseState(payload)
-    -- RSTATE:<chain>:<chain ds>:<ready slot>:<ready reaction>:<team>:<target statuses>:<target name>
-    local _, chain, chainDs, readySlot, readyReaction, team, target, targetName = strsplit(":", payload, 8)
+    -- RSTATE:<chain>:<chain ds>:<ready slot>:<ready reaction>:<team>:<target statuses>:<ready list>:<target name>
+    -- ready list: slot=reaction for every guardian whose Signal can fire, comma separated
+    local _, chain, chainDs, readySlot, readyReaction, team, target, readyList, targetName = strsplit(":", payload, 9)
+    state.ready = {}
+    for slot, reaction in string.gmatch(readyList or "", "(%d+)=([^,]+)") do
+        state.ready[tonumber(slot)] = reaction
+    end
     state.chain = tonumber(chain) or 0
     state.chainDs = tonumber(chainDs) or 0
     state.readySlot = tonumber(readySlot) or -1
@@ -477,6 +583,9 @@ function CC.OnResonanceMessage(msg)
         local _, slot, reaction = strsplit(":", msg, 3)
         state.readySlot = tonumber(slot) or -1
         state.readyReaction = reaction or ""
+        if state.readySlot >= 0 then
+            state.ready[state.readySlot] = state.readyReaction
+        end
         RefreshPanel()
         RefreshGlows()
         if CC.OnResonanceState then
@@ -486,6 +595,11 @@ function CC.OnResonanceMessage(msg)
         -- SIGNAL:<slot>:<reaction>:<multiplier>:<chain>
         local _, slot, reaction, multiplier, chain = strsplit(":", msg)
         reaction, multiplier, chain = reaction or "", multiplier or "1", tonumber(chain) or 1
+        -- That guardian just fired; the next RSTATE has the new ready list
+        if tonumber(slot) then
+            state.ready[tonumber(slot)] = nil
+            RefreshGlows()
+        end
         -- Over the hit enemy's nameplate when it has one, else mid-screen
         if not (CC.OnResonanceSignal and CC.OnResonanceSignal(tonumber(slot), reaction, multiplier, chain)) then
             ShowReaction(reaction, multiplier, chain)
@@ -613,6 +727,9 @@ end
 
 BINDING_HEADER_CCAPTURE = "Creature Capture"
 BINDING_NAME_CCAPTURE_SIGNAL = "Fire Signal"
+for i = 1, MAX_SLOTS do
+    _G["BINDING_NAME_CCAPTURE_SIGNAL" .. i] = "Fire Guardian " .. i .. "'s Signal"
+end
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_LOGIN")

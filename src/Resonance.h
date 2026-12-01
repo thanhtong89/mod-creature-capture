@@ -16,6 +16,7 @@
 
 #include <array>
 #include <unordered_map>
+#include <vector>
 
 class SpellInfo;
 class Unit;
@@ -191,7 +192,7 @@ struct ResonanceConfig
     uint32 aoeBuildPct = 40;
     uint32 multiSchoolPct = 60;
     uint32 bossBuildPct = 50;
-    uint32 windowMs = 4000;
+    uint32 windowMs = 10000;
     float  signalMultiplier = 2.5f;
     uint32 chainStepPct = 15;
     uint32 chainCap = 5;
@@ -272,7 +273,9 @@ public:
     uint8  ChainCount = 0;
     uint32 ChainUntilMs = 0;
     ObjectGuid LastSignalCaster;
-    ResonancePendingSignal Pending;
+    // Fired Signals whose hits are still landing, at most one per guardian, so Signals fired in quick succession by
+    // different guardians each keep their multiplier and reaction.
+    std::vector<ResonancePendingSignal> Pending;
 
     // Last "Signal ready" announcement, so it is not repeated for the same guardian and reaction.
     ObjectGuid LastReadyCaster;
@@ -299,6 +302,8 @@ public:
     // Fires a Signal: consumes the route's trigger, applies its outputs, extends the chain and records the pending
     // multiplier for the caster's hits. Returns the multiplier.
     float FireSignal(ResonanceRoute const& route, Unit* target, ObjectGuid casterGuid, uint32 spellId, uint32 nowMs);
+    // The caster's pending Signal if this spell's hit belongs to it, else nullptr.
+    ResonancePendingSignal* FindPending(ObjectGuid casterGuid, uint32 spellId, uint32 nowMs);
     // Multiplier for a hit by the caster with this spell: the pending Signal's, or 1.
     float GetSignalMultiplier(ObjectGuid casterGuid, uint32 spellId, uint32 nowMs) const;
     // True while Superconduct raises the team's physical damage to the target.

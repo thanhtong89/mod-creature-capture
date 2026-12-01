@@ -653,12 +653,20 @@ local function RefreshTeamRow()
         teamEntries[e.id] = e
     end
 
-    local readyTeam = state.readySlot >= 0 and TEAM_REACTION_STATUS[state.readyReaction] or nil
+    -- Team statuses some ready Signal would use up
+    local readyTeam = {}
+    for _, reaction in pairs(state.ready) do
+        local id = TEAM_REACTION_STATUS[reaction]
+        if id then
+            readyTeam[id] = true
+        end
+    end
+
     local cdCache = NewCdCache(teamCdCache)
     for i = 0, 2 do
         local e = teamEntries[i]
         UpdateIcon(teamIcons[i], TEAM_ICONS[i], R.TEAM_STATUS_COLORS[i], e, cdCache,
-            readyTeam == i and e ~= nil and e.active)
+            readyTeam[i] and e ~= nil and e.active)
     end
     teamCdCache = cdCache
     teamRow:Show()

@@ -59,6 +59,8 @@ bool HandleResonanceDebugCommand(ChatHandler* handler);
 // active yet. Teammates' Signal triggers go to teamMask, the guardian's own Signal triggers to ownMask.
 void GetResonanceWantedStatuses(Creature* guardian, Unit* target, uint32& teamMask, uint32& ownMask);
 bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlot, Optional<uint8> guardianSlot);
+// .capture fire [guardian 1-4]: fires the first ready Signal, or that guardian's.
+bool HandleResonanceFireCommand(ChatHandler* handler, Optional<uint8> guardianSlot);
 // Fields of the addon RSLOT message after the slot: the Signal spell, the status masks of the team chain readout and
 // the Signal's spell slot (1-8, 0 = none).
 std::string BuildResonanceSlotPayload(uint32 const* spells, uint8 spellCount, uint8 signalSlot);

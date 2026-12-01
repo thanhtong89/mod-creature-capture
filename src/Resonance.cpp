@@ -649,12 +649,12 @@ void ResonanceConfig::Load()
     multiSchoolPct = loadPct("CreatureCapture.Resonance.MultiSchoolPct", 60);
     bossBuildPct = loadPct("CreatureCapture.Resonance.BossBuildPct", 50);
 
-    windowMs = sConfigMgr->GetOption<uint32>("CreatureCapture.Resonance.WindowMs", 4000);
+    windowMs = sConfigMgr->GetOption<uint32>("CreatureCapture.Resonance.WindowMs", 10000);
     if (windowMs < 1000 || windowMs > 30000)
     {
-        LOG_ERROR("module", "CreatureCapture.Resonance.WindowMs = {} is out of range (1000-30000), using default 4000",
+        LOG_ERROR("module", "CreatureCapture.Resonance.WindowMs = {} is out of range (1000-30000), using default 10000",
             windowMs);
-        windowMs = 4000;
+        windowMs = 10000;
     }
 
     signalMultiplier = sConfigMgr->GetOption<float>("CreatureCapture.Resonance.SignalMultiplier", 2.5f);
@@ -990,22 +990,41 @@ float ResonanceTeamData::FireSignal(ResonanceRoute const& route, Unit* target, O
     ChainUntilMs = nowMs + config.windowMs;
     LastSignalCaster = casterGuid;
 
-    Pending = ResonancePendingSignal();
-    Pending.casterGuid = casterGuid;
-    Pending.targetGuid = target->GetGUID();
-    Pending.spellId = spellId;
-    Pending.multiplier = multiplier;
-    Pending.untilMs = nowMs + RESONANCE_SIGNAL_HIT_WINDOW_MS;
-    Pending.reaction = route.reaction;
-    Pending.chain = chain;
-    Pending.storedAmount = storedAmount;
+    // A guardian's newer Signal replaces its older one; other guardians' Signals keep landing
+    std::erase_if(Pending, [casterGuid, nowMs](ResonancePendingSignal const& pending)
+    {
+        return pending.casterGuid == casterGuid || pending.untilMs <= nowMs;
+    });
+
+    ResonancePendingSignal& pending = Pending.emplace_back();
+    pending.casterGuid = casterGuid;
+    pending.targetGuid = target->GetGUID();
+    pending.spellId = spellId;
+    pending.multiplier = multiplier;
+    pending.untilMs = nowMs + RESONANCE_SIGNAL_HIT_WINDOW_MS;
+    pending.reaction = route.reaction;
+    pending.chain = chain;
+    pending.storedAmount = storedAmount;
     LastReadyCaster.Clear();
     return multiplier;
 }
 
 float ResonanceTeamData::GetSignalMultiplier(ObjectGuid casterGuid, uint32 spellId, uint32 nowMs) const
 {
-    return Pending.Matches(casterGuid, spellId, nowMs) ? Pending.multiplier : 1.0f;
+    for (ResonancePendingSignal const& pending : Pending)
+        if (pending.Matches(casterGuid, spellId, nowMs))
+            return pending.multiplier;
+
+    return 1.0f;
+}
+
+ResonancePendingSignal* ResonanceTeamData::FindPending(ObjectGuid casterGuid, uint32 spellId, uint32 nowMs)
+{
+    for (ResonancePendingSignal& pending : Pending)
+        if (pending.Matches(casterGuid, spellId, nowMs))
+            return &pending;
+
+    return nullptr;
 }
 
 bool ResonanceTeamData::IsSuperconducted(ObjectGuid targetGuid, uint32 nowMs) const

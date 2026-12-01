@@ -104,7 +104,7 @@ check("H cleared", Icons(e), nil)
 
 -- I: team row under the lowest shown guardian frame, Ward glows for a ready Bulwark
 CC.guardianFrames[1]:Show()
-msg("RSTATE:0:0:1:Bulwark:1=40,2~30::")
+msg("RSTATE:0:0:1:Bulwark:1=40,2~30::1=Bulwark:Kobold")
 local row = CaptureResonanceTeamRow
 check("I row shown", row.shown, true)
 local ward = row.children[2]
@@ -117,6 +117,32 @@ for _, p in ipairs({ e, f }) do p:Hide() end
 msg("RUNITS:9:1:1:F130000C6B0000E1/300/300/-/9=20/Murloc")
 for _ = 1, 30 do Tick() end
 check("J hint", #chat >= 1 and chat[#chat]:find("nameplates") ~= nil, true)
+
+-- K: Signal buttons beside the guardian frames, several ready at once
+local sent = {}
+SendChatMessage = function(text) table.insert(sent, text) end
+GetSpellInfo = function(id) return "Spell" .. id, "", "Interface\\Icons\\Spell" .. id end
+CC.guardians[0].creatureGuid = "0xF1500000000000A0"
+CC.guardians[2].creatureGuid = "0xF1500000000000A2"
+CC.guardians[3].creatureGuid = "0xF1500000000000A3"
+msg("RSLOT:0:133:0:0:0:0:0:0:0:3")
+msg("RSLOT:2:585:0:0:0:0:0:0:0:1")
+msg("RSLOT:3:0:0:0:0:0:0:0:0:0")
+msg("RSTATE:1:80:0:Shatter:::0=Shatter,2=Nova:Kobold")
+local b0, b2, b3 = CaptureGuardianSignalButton0, CaptureGuardianSignalButton2, CaptureGuardianSignalButton3
+check("K b0 ready", b0.shown and b0.glow.shown and b0.label.text, "Shatter")
+check("K b2 ready too", b2.shown and b2.glow.shown and b2.label.text, "Nova")
+check("K b3 no Signal hidden", b3.shown, false)
+check("K frame glows both", CC.guardianFrames[0].signalGlow.shown and CC.guardianFrames[2].signalGlow.shown, true)
+b2.scripts.OnClick(b2)
+check("K click fires guardian 3", sent[#sent], ".capture fire 3")
+msg("SIGNAL:2:Nova:2.88:2")
+check("K fired one stops glowing", b2.glow.shown, false)
+check("K other still ready", b0.glow.shown, true)
+msg("RSTATE:2:100:-1::::0=Shatter:Kobold")
+check("K b2 dim after RSTATE", b2.alpha, 0.6)
+CreatureCapture_FireGuardianSignal(1)
+check("K keybind", sent[#sent], ".capture fire 1")
 
 print(fails == 0 and "ALL PASSED" or (fails .. " FAILED"))
 os.exit(fails == 0 and 0 or 1)

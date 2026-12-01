@@ -122,27 +122,47 @@ namespace
         ResonanceRoute const* route = nullptr;
     };
 
-    // First guardian in slot order whose Signal has a route against the target. Consecutive Signals have to come
-    // from different guardians.
+    // This guardian's Signal and the route it would take against the target, if it can fire now. Consecutive
+    // Signals have to come from different guardians.
+    std::optional<SignalChoice> TrySignal(Player* owner, ResonanceTeamData const& data,
+        CapturedGuardianSignal const& signal, Unit* target, uint32 nowMs)
+    {
+        if (data.IsChainLive(nowMs) && signal.guardianGuid == data.LastSignalCaster)
+            return std::nullopt;
+
+        Creature* guardian = ObjectAccessor::GetCreature(*owner, signal.guardianGuid);
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(signal.spellId);
+        if (!guardian || !spellInfo || !CanCastSignal(guardian, spellInfo))
+            return std::nullopt;
+
+        uint32 const kinds = GetResonanceSpellProfile(spellInfo).signalKindMask;
+        if (ResonanceRoute const* route = data.FindRoute(kinds, target->GetGUID(), nowMs))
+            return SignalChoice{ signal.slot, guardian, spellInfo, route };
+
+        return std::nullopt;
+    }
+
+    // First guardian in slot order whose Signal can fire against the target.
     std::optional<SignalChoice> FindSignal(Player* owner, ResonanceTeamData const& data,
         std::vector<CapturedGuardianSignal> const& signals, Unit* target, uint32 nowMs)
     {
         for (CapturedGuardianSignal const& signal : signals)
-        {
-            if (data.IsChainLive(nowMs) && signal.guardianGuid == data.LastSignalCaster)
-                continue;
-
-            Creature* guardian = ObjectAccessor::GetCreature(*owner, signal.guardianGuid);
-            SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(signal.spellId);
-            if (!guardian || !spellInfo || !CanCastSignal(guardian, spellInfo))
-                continue;
-
-            uint32 const kinds = GetResonanceSpellProfile(spellInfo).signalKindMask;
-            if (ResonanceRoute const* route = data.FindRoute(kinds, target->GetGUID(), nowMs))
-                return SignalChoice{ signal.slot, guardian, spellInfo, route };
-        }
+            if (std::optional<SignalChoice> choice = TrySignal(owner, data, signal, target, nowMs))
+                return choice;
 
         return std::nullopt;
+    }
+
+    // Every guardian whose Signal can fire against the target, in slot order.
+    std::vector<SignalChoice> ReadySignals(Player* owner, ResonanceTeamData const& data,
+        std::vector<CapturedGuardianSignal> const& signals, Unit* target, uint32 nowMs)
+    {
+        std::vector<SignalChoice> ready;
+        for (CapturedGuardianSignal const& signal : signals)
+            if (std::optional<SignalChoice> choice = TrySignal(owner, data, signal, target, nowMs))
+                ready.push_back(*choice);
+
+        return ready;
     }
 
     // Tells the owner a Signal can fire, once per guardian and reaction until it changes or READY_REPEAT_MS passes.
@@ -186,7 +206,8 @@ namespace
         guardian->NearTeleportTo(x, y, z, guardian->GetAngle(castTarget));
     }
 
-    void FireSignal(Player* owner, ChatHandler* handler)
+    // Fires the first ready Signal, or the given guardian's (slot 1-4).
+    void FireSignal(Player* owner, ChatHandler* handler, Optional<uint8> guardianSlot)
     {
         uint32 const nowMs = ResonanceNowMs();
         std::vector<CapturedGuardianSignal> const signals = GetCapturedGuardianSignals(owner);
@@ -205,11 +226,41 @@ namespace
         }
 
         ResonanceTeamData* data = GetResonanceTeamData(owner);
-        std::optional<SignalChoice> choice = FindSignal(owner, *data, signals, target, nowMs);
-        if (!choice)
+        std::optional<SignalChoice> choice;
+        if (guardianSlot)
         {
-            handler->PSendSysMessage("{} No Signal is ready against {}.", RESONANCE_TAG, target->GetName());
-            return;
+            auto const signal = std::find_if(signals.begin(), signals.end(),
+                [&](CapturedGuardianSignal const& s) { return s.slot + 1 == *guardianSlot; });
+            if (signal == signals.end())
+            {
+                handler->PSendSysMessage("{} Guardian {} is not summoned or has no Signal.", RESONANCE_TAG,
+                    *guardianSlot);
+                return;
+            }
+
+            choice = TrySignal(owner, *data, *signal, target, nowMs);
+            if (!choice)
+            {
+                Creature* guardian = ObjectAccessor::GetCreature(*owner, signal->guardianGuid);
+                std::string const name = guardian ? guardian->GetName() : "That guardian";
+                if (data->IsChainLive(nowMs) && signal->guardianGuid == data->LastSignalCaster)
+                    handler->PSendSysMessage("{} {} fired the last link; another guardian has to continue the chain.",
+                        RESONANCE_TAG, name);
+                else
+                    handler->PSendSysMessage("{} {}'s Signal has nothing to react with on {}.", RESONANCE_TAG, name,
+                        target->GetName());
+
+                return;
+            }
+        }
+        else
+        {
+            choice = FindSignal(owner, *data, signals, target, nowMs);
+            if (!choice)
+            {
+                handler->PSendSysMessage("{} No Signal is ready against {}.", RESONANCE_TAG, target->GetName());
+                return;
+            }
         }
 
         Creature* guardian = choice->guardian;
@@ -329,10 +380,7 @@ namespace
 
         owner = GetResonanceGuardianSideOwner(caster);
         ResonanceTeamData* data = owner ? owner->CustomData.Get<ResonanceTeamData>(RESONANCE_DATA_KEY) : nullptr;
-        if (!data || !data->Pending.Matches(caster->GetGUID(), spellInfo->Id, ResonanceNowMs()))
-            return nullptr;
-
-        return &data->Pending;
+        return data ? data->FindPending(caster->GetGUID(), spellInfo->Id, ResonanceNowMs()) : nullptr;
     }
 
     // Starts the reaction on the Signal's first hit. Hostile reactions wait for the hit on their target.
@@ -688,7 +736,8 @@ namespace
         return out;
     }
 
-    // RSTATE:<chain>:<chain ds left>:<ready slot or -1>:<ready reaction>:<team statuses>:<target statuses>:<target>
+    // RSTATE:<chain>:<chain ds left>:<ready slot or -1>:<ready reaction>:<team statuses>:<target statuses>:
+    //        <every ready guardian: slot=reaction, comma separated>:<target>
     std::string BuildAddonState(Player* owner, ResonanceTeamData const& data, uint32 nowMs)
     {
         std::vector<CapturedGuardianSignal> const signals = GetCapturedGuardianSignals(owner);
@@ -717,7 +766,20 @@ namespace
 
         payload += ':';
         if (target)
-            payload += target->GetName();
+        {
+            std::string readyList;
+            for (SignalChoice const& ready : ReadySignals(owner, data, signals, target, nowMs))
+            {
+                if (!readyList.empty())
+                    readyList += ',';
+
+                readyList += Acore::StringFormat("{}={}", ready.slot, ResonanceReactionName(ready.route->reaction));
+            }
+
+            payload += readyList + ':' + target->GetName();
+        }
+        else
+            payload += ':';
 
         return payload;
     }
@@ -851,7 +913,7 @@ public:
         state->Timer = ADDON_STATE_INTERVAL_MS;
         uint32 const nowMs = ResonanceNowMs();
         bool const active = HasActiveCapturedGuardian(player);
-        std::string payload = active ? BuildAddonState(player, *data, nowMs) : std::string("RSTATE:0:0:-1::::");
+        std::string payload = active ? BuildAddonState(player, *data, nowMs) : std::string("RSTATE:0:0:-1:::::");
         if (payload != state->LastPayload)
         {
             SendCapturedGuardianAddonMessage(player, payload);
@@ -987,8 +1049,20 @@ bool HandleResonanceSignalCommand(ChatHandler* handler, Optional<uint8> spellSlo
     if (spellSlot)
         DesignateSignal(player, handler, *spellSlot, guardianSlot);
     else
-        FireSignal(player, handler);
+        FireSignal(player, handler, std::nullopt);
 
+    return true;
+}
+
+bool HandleResonanceFireCommand(ChatHandler* handler, Optional<uint8> guardianSlot)
+{
+    if (!GetResonanceConfig().enabled)
+    {
+        handler->PSendSysMessage("{} Resonance is disabled.", RESONANCE_TAG);
+        return true;
+    }
+
+    FireSignal(handler->GetSession()->GetPlayer(), handler, guardianSlot);
     return true;
 }
 

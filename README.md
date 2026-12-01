@@ -55,6 +55,7 @@ Capture NPCs and turn them into guardian companions that follow you, fight along
 | `.capture resonance` | Show your team's resonance statuses and those on your selected enemy |
 | `.capture signal <1-8> [guardian 1-4]` | Make the spell in that slot the guardian's Signal (the targeted guardian, or the given guardian slot); `0` clears it. In the addon's guardian spellbook, right-click a spell instead |
 | `.capture signal` | Fire the Signal that is ready against your selected enemy, or the one your team is fighting (bind it to a macro) |
+| `.capture fire [guardian 1-4]` | Fire that guardian's Signal (or the first ready one) against the same enemy; several guardians can be ready at once |
 
 ## Tesseract Item
 
@@ -87,7 +88,7 @@ Edit `mod_creature_capture.conf` to customize the module:
 | `CreatureCapture.Resonance.AoeBuildPct` | 40 | Buildup rate (%) of area spells |
 | `CreatureCapture.Resonance.MultiSchoolPct` | 60 | Buildup rate (%) per school of multi-school spells |
 | `CreatureCapture.Resonance.BossBuildPct` | 50 | Buildup rate (%) against bosses |
-| `CreatureCapture.Resonance.WindowMs` | 4000 | Time after a Signal for the next one to continue the chain |
+| `CreatureCapture.Resonance.WindowMs` | 10000 | Time after a Signal for the next one to continue the chain |
 | `CreatureCapture.Resonance.SignalMultiplier` | 2.5 | Base Signal multiplier |
 | `CreatureCapture.Resonance.ChainStepPct` | 15 | Bonus (%) per earlier chain link |
 | `CreatureCapture.Resonance.ChainCap` | 5 | Most chain links counted for that bonus |
@@ -148,12 +149,15 @@ the spell's cooldown and then starts it again.
 | Absorb | Ward (team) | Bulwark | the shield bursts on the enemy for half its size | Stagger |
 | Absorb | Break | Bastion | for 6s the target's hits on your team are 20% weaker | Ward (team) |
 
-**Addon:** the Creature Capture addon shows a Signal panel once a summoned guardian has a Signal. It has a Signal
-button (bind a key under Key Bindings > Creature Capture), the current chain and its time left, and the statuses on
-your Signal target and team. The guardian whose Signal is ready glows, and each Signal pops up its reaction,
-multiplier and chain link. Hover a guardian frame to see what it applies, what its Signal reacts with and leaves, and
-whether it sets up the next guardian's Signal (Complete when its Signal leaves the status, Partial when only its
-spells build it, Broken otherwise); `/guardian chain` prints the same for the whole team.
+**Addon:** the Creature Capture addon shows a Signal panel once a summoned guardian has a Signal. It has a Signal button
+(bind a key under Key Bindings > Creature Capture), the current chain and its time left, and the statuses on your Signal
+target and team. Each guardian with a Signal gets a button beside its frame showing its Signal spell; when that Signal
+is ready the button and frame glow and the button names the reaction, and clicking it (or its key under Key Bindings >
+Creature Capture) fires that guardian's Signal. Several guardians can be ready at once, and their Signals can be fired
+back to back. Each Signal pops up its reaction, multiplier and chain link. Hover a guardian frame to see what it
+applies, what its Signal reacts with and leaves, and whether it sets up the next guardian's Signal (Complete when its
+Signal leaves the status, Partial when only its spells build it, Broken otherwise); `/guardian chain` prints the same
+for the whole team.
 
 Enemies your team has tagged show their statuses as icons under their nameplates (turn enemy nameplates on with V): full
 colour with a timer while active, dimmed with a fill bar while building. The status a ready Signal would react with

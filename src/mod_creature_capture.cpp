@@ -3761,6 +3761,7 @@ public:
             { "feedpreview", HandleFeedPreviewCommand,   SEC_PLAYER,        Console::No },
             { "resonance",  HandleResonanceDebugCommand, SEC_PLAYER,        Console::No },
             { "signal",     HandleResonanceSignalCommand, SEC_PLAYER,       Console::No },
+            { "fire",       HandleResonanceFireCommand,   SEC_PLAYER,       Console::No },
         };
 
         static ChatCommandTable commandTable =
