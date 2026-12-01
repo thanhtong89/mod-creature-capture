@@ -346,19 +346,85 @@ namespace
         QueueResonanceReaction(owner, caster, pending, amount);
     }
 
-    // Applies a pending Signal's multiplier and hit-time reaction to a damage hit.
+    // Applies a pending Signal's multiplier and hit-time reaction to a damage hit. Returns true for a Crush hit, which
+    // already ignores all armor.
     template <typename T>
-    void ApplySignalToDamage(Unit* attacker, Unit* target, T& damage, SpellInfo const* spellInfo)
+    bool ApplySignalToDamage(Unit* attacker, Unit* target, T& damage, SpellInfo const* spellInfo)
     {
         Player* owner = nullptr;
         ResonancePendingSignal* pending = FindPendingSignal(attacker, spellInfo, owner);
         if (!pending)
-            return;
+            return false;
 
         int32 scaled = int32(std::min<float>(damage * pending->multiplier, float(INT32_MAX)));
         scaled = AdjustResonanceSignalDamage(*pending, attacker, target, scaled, spellInfo);
         damage = T(std::max(scaled, 0));
         ResolveFirstHit(owner, attacker, target, *pending, uint32(damage), false);
+        return pending->reaction == RESONANCE_REACTION_CRUSH;
+    }
+
+    // Break: the hit ignores part of the target's armor. The hooks run before armor, so the damage is scaled by how
+    // much less armor would take: armor takes r = A / (A + K), and with a share s ignored (1-s)A / ((1-s)A + K).
+    template <typename T>
+    void ApplyBreakArmorShred(Unit* attacker, Unit* target, T& damage, SpellInfo const* spellInfo)
+    {
+        if (spellInfo && !Unit::IsDamageReducedByArmor(spellInfo->GetSchoolMask(), spellInfo))
+            return;
+
+        uint32 const reduced = Unit::CalcArmorReducedDamage(attacker, target, uint32(damage), spellInfo);
+        if (!reduced || reduced >= uint32(damage))
+            return;
+
+        float const taken = 1.0f - float(reduced) / float(damage);
+        float const ratio = taken / (1.0f - taken) * (1.0f - RESONANCE_BREAK_ARMOR_IGNORE);
+        float const takenIgnored = ratio / (ratio + 1.0f);
+        damage = T(damage * (1.0f - takenIgnored) / (1.0f - taken));
+    }
+
+    // What the target's resonance state does to a team hit on it: Break's armor shred on physical hits, Penance's
+    // splash on holy hits, Second Wind's heal for the hitter.
+    template <typename T>
+    void ApplyTeamHitEffects(Unit* attacker, Unit* target, T& damage, SpellInfo const* spellInfo, bool physical,
+        bool crushHit, bool direct)
+    {
+        if (!damage || IsResolvingResonanceReaction())
+            return;
+
+        Player* owner = ResolveResonanceTeam(attacker);
+        ResonanceTeamData const* data = owner ? owner->CustomData.Get<ResonanceTeamData>(RESONANCE_DATA_KEY) : nullptr;
+        ResonanceTargetState const* state = data ? data->GetTarget(target->GetGUID()) : nullptr;
+        if (!state)
+            return;
+
+        uint32 const nowMs = ResonanceNowMs();
+        if (physical && !crushHit && state->IsActive(RESONANCE_BREAK, nowMs))
+            ApplyBreakArmorShred(attacker, target, damage, spellInfo);
+
+        if (spellInfo && (spellInfo->GetSchoolMask() & SPELL_SCHOOL_MASK_HOLY) && state->penanceUntilMs > nowMs)
+            QueueResonanceSplash(owner, attacker, target, spellInfo, uint32(damage));
+
+        if (direct && state->secondWindUntilMs > nowMs)
+            QueueResonanceLeech(attacker, state->secondWindSpellId, uint32(damage * RESONANCE_SECOND_WIND_LEECH));
+    }
+
+    // Bastion: an enemy's hits on the team are weakened.
+    template <typename T>
+    void ApplyBastion(Unit* attacker, Unit* victim, T& damage)
+    {
+        if (!attacker || !victim)
+            return;
+
+        Player* owner = GetResonanceGuardianSideOwner(victim);
+        if (!owner)
+            owner = victim->GetCharmerOrOwnerPlayerOrPlayerItself();
+
+        ResonanceTeamData const* data = owner ? owner->CustomData.Get<ResonanceTeamData>(RESONANCE_DATA_KEY) : nullptr;
+        if (!data || !IsResonanceTeamMember(owner, victim))
+            return;
+
+        ResonanceTargetState const* state = data->GetTarget(attacker->GetGUID());
+        if (state && state->bastionUntilMs > ResonanceNowMs())
+            damage = T(damage * RESONANCE_BASTION_FACTOR);
     }
 
     // Superconduct: the team's physical damage to the target is raised.
@@ -404,8 +470,10 @@ public:
         if (damage <= 0)
             return;
 
-        ApplySignalToDamage(attacker, target, damage, spellInfo);
+        bool const crushHit = ApplySignalToDamage(attacker, target, damage, spellInfo);
         ApplySuperconduct(attacker, target, damage, IsPhysical(spellInfo));
+        ApplyTeamHitEffects(attacker, target, damage, spellInfo, IsPhysical(spellInfo), crushHit, true);
+        ApplyBastion(attacker, target, damage);
         RecordHostile(attacker, target, spellInfo, ResonanceHit::Direct);
     }
 
@@ -416,8 +484,10 @@ public:
         if (!damage)
             return;
 
-        ApplySignalToDamage(attacker, target, damage, spellInfo);
+        bool const crushHit = ApplySignalToDamage(attacker, target, damage, spellInfo);
         ApplySuperconduct(attacker, target, damage, IsPhysical(spellInfo));
+        ApplyTeamHitEffects(attacker, target, damage, spellInfo, IsPhysical(spellInfo), crushHit, false);
+        ApplyBastion(attacker, target, damage);
         RecordHostile(attacker, target, spellInfo, ResonanceHit::Periodic);
     }
 
@@ -428,6 +498,8 @@ public:
             return;
 
         ApplySuperconduct(attacker, target, damage, true);
+        ApplyTeamHitEffects(attacker, target, damage, nullptr, true, false, true);
+        ApplyBastion(attacker, target, damage);
 
         Player* owner = ResolveResonanceTeam(attacker);
         if (!owner || !IsResonanceEnemy(owner, target))

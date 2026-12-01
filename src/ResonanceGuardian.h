@@ -36,5 +36,9 @@ int32 AdjustResonanceSignalDamage(ResonancePendingSignal const& pending, Unit* a
 // Runs the reaction's extra effect once, on the caster's next update, after its Signal's first hit. The amount is that
 // hit's damage, heal or absorb after the Signal multiplier.
 void QueueResonanceReaction(Player* owner, Unit* caster, ResonancePendingSignal const& pending, uint32 amount);
+// Penance: on the caster's next update, enemies within range of the target take this share of a holy hit.
+void QueueResonanceSplash(Player* owner, Unit* caster, Unit* target, SpellInfo const* spellInfo, uint32 amount);
+// Second Wind: on the hitter's next update, heals it for this amount, credited to the Second Wind Signal's spell.
+void QueueResonanceLeech(Unit* hitter, uint32 spellId, uint32 amount);
 
 #endif

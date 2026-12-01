@@ -122,6 +122,7 @@ the spell's cooldown and then starts it again.
 | Physical | Chill | Shatter | +50% (in place of a crit) | Bleed |
 | Physical | Stagger | Crush | ignores armor | Break |
 | Physical | Distracted (taunted) | Ambush | +50% | Bleed |
+| Physical | Radiance | Nova | enemies within 8 yd take 50% as holy | Exposed |
 | Fire | Poison | Combust | enemies within 8 yd take 40%, Poisoned ones the full hit | Burn |
 | Fire | Bleed | Cauterize | your bleeds end; their remaining damage lands at once as fire | Burn |
 | Fire | Flux | Flare | +35% | Burn |
@@ -134,12 +135,18 @@ the spell's cooldown and then starts it again.
 | Shadow | Terror | Nightmare | +40%, your fears on the target last 3s longer | Blight |
 | Shadow | Bleed | Hemorrhage | heals you for 30% of the hit | Blight |
 | Shadow | Radiance | Eclipse | +10% per chain link | Muted |
+| Shadow | Break | Ruin | the target receives 50% less healing for 8s | Blight |
 | Arcane | Muted | Overload | enemies within 8 yd take 40% | Flux |
-| Arcane | any element | Prismatic | uses up every element; +20% per element (up to 3) | Flux |
+| Arcane | Break | Fracture | +50% | Exposed |
+| Arcane | any element but Break | Prismatic | uses up every element; +20% per element (up to 3) | Flux |
 | Holy | Blight | Purge | +20%, heals your team for 10% of the hit | Radiance |
+| Holy | Burn | Exorcised | holy damage over time, 60% of the hit over 6s; dispels one Magic buff | Radiance |
+| Holy | Stagger | Penance | for 4s your team's holy damage to the target also hits enemies within 10 yd for 50% | Radiance |
 | Holy | Recovery (team) | Smite | half your team's recent healing added as holy damage | Ward |
+| Heal | Break | Second Wind | for 6s your team's hits on the target heal the hitter for 10% | Recovery (team) |
 | Heal | a chain of 2+ | Encore | heals your whole team for half the heal | Ward |
 | Absorb | Ward (team) | Bulwark | the shield bursts on the enemy for half its size | Stagger |
+| Absorb | Break | Bastion | for 6s the target's hits on your team are 20% weaker | Ward (team) |
 
 **Addon:** the Creature Capture addon shows a Signal panel once a summoned guardian has a Signal. It has a Signal
 button (bind a key under Key Bindings > Creature Capture), the current chain and its time left, and the statuses on
@@ -161,7 +168,9 @@ To check addon changes without the game client, run `lua addon/tests/test_overla
 version): it loads the addon against WoW API stubs and drives the nameplate overlay.
 
 A spell that fits several rows uses the first one listed. Exposed on the target and Fervor on your team each make a
-Signal 25% stronger; against a boss whose Break is not active a Signal does half.
+Signal 25% stronger; against a boss whose Break is not active a Signal does half. A boss keeps its Break when a Signal
+reacts with it, so the rest of the chain still hits at full strength. While Break is active your team's physical hits
+ignore 30% of the target's armor.
 
 ## Capture Restrictions
 

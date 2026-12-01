@@ -41,6 +41,9 @@ namespace
     constexpr float AMPLIFIER_BONUS = 0.25f; // Exposed on the target, Fervor on the team: +25% each
     constexpr float BOSS_GATE = 0.5f;        // Signal strength against a boss whose Break is not active
     constexpr uint32 SUPERCONDUCT_DURATION_MS = 6000;
+    constexpr uint32 PENANCE_DURATION_MS = 4000;
+    constexpr uint32 SECOND_WIND_DURATION_MS = 6000;
+    constexpr uint32 BASTION_DURATION_MS = 6000;
     constexpr uint32 HEAL_POOL_WINDOW_MS = 8000; // the Smite pool empties after this long without team healing
     constexpr float ECLIPSE_STEP = 0.1f;     // Eclipse: +10% per chain link
     constexpr float PRISMATIC_STEP = 0.2f;   // Prismatic: +20% per distinct element consumed
@@ -58,6 +61,8 @@ namespace
           RESONANCE_REACTION_CRUSH, RESONANCE_BREAK, NO_TEAM_STATUS },
         { RESONANCE_SIGNAL_PHYSICAL, ResonanceTrigger::Status, RESONANCE_DISTRACTED,
           RESONANCE_REACTION_AMBUSH, RESONANCE_BLEED, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_PHYSICAL, ResonanceTrigger::Status, RESONANCE_RADIANCE,
+          RESONANCE_REACTION_NOVA, RESONANCE_EXPOSED, NO_TEAM_STATUS },
         { RESONANCE_SIGNAL_FIRE, ResonanceTrigger::Status, RESONANCE_POISON,
           RESONANCE_REACTION_COMBUST, RESONANCE_BURN, NO_TEAM_STATUS },
         { RESONANCE_SIGNAL_FIRE, ResonanceTrigger::Status, RESONANCE_BLEED,
@@ -82,18 +87,30 @@ namespace
           RESONANCE_REACTION_HEMORRHAGE, RESONANCE_BLIGHT, NO_TEAM_STATUS },
         { RESONANCE_SIGNAL_SHADOW, ResonanceTrigger::Status, RESONANCE_RADIANCE,
           RESONANCE_REACTION_ECLIPSE, RESONANCE_MUTED, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_SHADOW, ResonanceTrigger::Status, RESONANCE_BREAK,
+          RESONANCE_REACTION_RUIN, RESONANCE_BLIGHT, NO_TEAM_STATUS },
         { RESONANCE_SIGNAL_ARCANE, ResonanceTrigger::Status, RESONANCE_MUTED,
           RESONANCE_REACTION_OVERLOAD, RESONANCE_FLUX, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_ARCANE, ResonanceTrigger::Status, RESONANCE_BREAK,
+          RESONANCE_REACTION_FRACTURE, RESONANCE_EXPOSED, NO_TEAM_STATUS },
         { RESONANCE_SIGNAL_ARCANE, ResonanceTrigger::AnyElement, 0,
           RESONANCE_REACTION_PRISMATIC, RESONANCE_FLUX, NO_TEAM_STATUS },
         { RESONANCE_SIGNAL_HOLY, ResonanceTrigger::Status, RESONANCE_BLIGHT,
           RESONANCE_REACTION_PURGE, RESONANCE_RADIANCE, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_HOLY, ResonanceTrigger::Status, RESONANCE_BURN,
+          RESONANCE_REACTION_EXORCISED, RESONANCE_RADIANCE, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_HOLY, ResonanceTrigger::Status, RESONANCE_STAGGER,
+          RESONANCE_REACTION_PENANCE, RESONANCE_RADIANCE, NO_TEAM_STATUS },
         { RESONANCE_SIGNAL_HOLY, ResonanceTrigger::TeamStatus, RESONANCE_TEAM_RECOVERY,
           RESONANCE_REACTION_SMITE, NO_STATUS, RESONANCE_TEAM_WARD },
+        { RESONANCE_SIGNAL_HEAL, ResonanceTrigger::Status, RESONANCE_BREAK,
+          RESONANCE_REACTION_SECOND_WIND, NO_STATUS, RESONANCE_TEAM_RECOVERY },
         { RESONANCE_SIGNAL_HEAL, ResonanceTrigger::Chain, 2,
           RESONANCE_REACTION_ENCORE, NO_STATUS, RESONANCE_TEAM_WARD },
         { RESONANCE_SIGNAL_ABSORB, ResonanceTrigger::TeamStatus, RESONANCE_TEAM_WARD,
           RESONANCE_REACTION_BULWARK, RESONANCE_STAGGER, NO_TEAM_STATUS },
+        { RESONANCE_SIGNAL_ABSORB, ResonanceTrigger::Status, RESONANCE_BREAK,
+          RESONANCE_REACTION_BASTION, NO_STATUS, RESONANCE_TEAM_WARD },
     };
 
     ResonanceConfig s_config;
@@ -471,6 +488,7 @@ namespace
             case RESONANCE_REACTION_THERMAL_SHOCK: return 1.75f;
             case RESONANCE_REACTION_NIGHTMARE:     return 1.4f;
             case RESONANCE_REACTION_PURGE:         return 1.2f;
+            case RESONANCE_REACTION_FRACTURE:      return 1.5f;
             case RESONANCE_REACTION_ECLIPSE:       return 1.0f + ECLIPSE_STEP * chain;
             case RESONANCE_REACTION_PRISMATIC:
                 return 1.0f + PRISMATIC_STEP * std::min(consumedElements, PRISMATIC_CAP);
@@ -518,7 +536,8 @@ char const* ResonanceReactionName(ResonanceReaction reaction)
     {
         "Shatter", "Crush", "Ambush", "Combust", "Cauterize", "Flare", "Thermal Shock", "Flash Freeze",
         "Superconduct", "Conduct", "Overgrowth", "Skybolt", "Nightmare", "Hemorrhage", "Eclipse", "Overload",
-        "Prismatic", "Purge", "Smite", "Encore", "Bulwark"
+        "Prismatic", "Purge", "Smite", "Encore", "Bulwark", "Exorcised", "Penance", "Nova", "Fracture", "Ruin",
+        "Second Wind", "Bastion"
     };
     return reaction < RESONANCE_REACTION_COUNT ? names[reaction] : "Unknown";
 }
@@ -867,7 +886,7 @@ ResonanceRoute const* ResonanceTeamData::FindRoute(uint32 signalKindMask, Object
                 break;
             case ResonanceTrigger::AnyElement:
                 for (uint8 i = 0; state && i < RESONANCE_STATUS_COUNT; ++i)
-                    if (IsElementStatus(ResonanceStatus(i)) && state->IsActive(ResonanceStatus(i), nowMs))
+                    if (IsPrismaticStatus(ResonanceStatus(i)) && state->IsActive(ResonanceStatus(i), nowMs))
                         return &route;
 
                 break;
@@ -907,7 +926,10 @@ float ResonanceTeamData::FireSignal(ResonanceRoute const& route, Unit* target, O
     switch (route.triggerType)
     {
         case ResonanceTrigger::Status:
-            state.activeUntilMs[route.trigger] = 0;
+            // A boss keeps its Break, which is what lifts the boss penalty for the rest of the chain
+            if (route.trigger != RESONANCE_BREAK || !IsBossTarget(target))
+                state.activeUntilMs[route.trigger] = 0;
+
             break;
         case ResonanceTrigger::TeamStatus:
             TeamActiveUntilMs[route.trigger] = 0;
@@ -915,7 +937,7 @@ float ResonanceTeamData::FireSignal(ResonanceRoute const& route, Unit* target, O
         case ResonanceTrigger::AnyElement:
             for (uint8 i = 0; i < RESONANCE_STATUS_COUNT; ++i)
             {
-                if (!IsElementStatus(ResonanceStatus(i)) || !state.IsActive(ResonanceStatus(i), nowMs))
+                if (!IsPrismaticStatus(ResonanceStatus(i)) || !state.IsActive(ResonanceStatus(i), nowMs))
                     continue;
 
                 state.activeUntilMs[i] = 0;
@@ -936,8 +958,24 @@ float ResonanceTeamData::FireSignal(ResonanceRoute const& route, Unit* target, O
         TeamHealPool = 0;
     }
 
-    if (route.reaction == RESONANCE_REACTION_SUPERCONDUCT)
-        state.superconductUntilMs = nowMs + SUPERCONDUCT_DURATION_MS;
+    switch (route.reaction)
+    {
+        case RESONANCE_REACTION_SUPERCONDUCT:
+            state.superconductUntilMs = nowMs + SUPERCONDUCT_DURATION_MS;
+            break;
+        case RESONANCE_REACTION_PENANCE:
+            state.penanceUntilMs = nowMs + PENANCE_DURATION_MS;
+            break;
+        case RESONANCE_REACTION_SECOND_WIND:
+            state.secondWindUntilMs = nowMs + SECOND_WIND_DURATION_MS;
+            state.secondWindSpellId = spellId;
+            break;
+        case RESONANCE_REACTION_BASTION:
+            state.bastionUntilMs = nowMs + BASTION_DURATION_MS;
+            break;
+        default:
+            break;
+    }
 
     if (route.output < RESONANCE_STATUS_COUNT)
     {

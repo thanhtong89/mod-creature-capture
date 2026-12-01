@@ -103,6 +103,13 @@ enum ResonanceReaction : uint8
     RESONANCE_REACTION_SMITE,
     RESONANCE_REACTION_ENCORE,
     RESONANCE_REACTION_BULWARK,
+    RESONANCE_REACTION_EXORCISED,
+    RESONANCE_REACTION_PENANCE,
+    RESONANCE_REACTION_NOVA,
+    RESONANCE_REACTION_FRACTURE,
+    RESONANCE_REACTION_RUIN,
+    RESONANCE_REACTION_SECOND_WIND,
+    RESONANCE_REACTION_BASTION,
 
     RESONANCE_REACTION_COUNT
 };
@@ -119,6 +126,8 @@ enum class ResonanceTrigger : uint8
 constexpr uint32 ResonanceBit(uint8 status) { return 1u << status; }
 
 inline bool IsElementStatus(ResonanceStatus status) { return status <= RESONANCE_BREAK; }
+// What Prismatic ("any element") reacts with and uses up. Break is a broken defence rather than an element.
+inline bool IsPrismaticStatus(ResonanceStatus status) { return status < RESONANCE_BREAK; }
 
 char const* ResonanceStatusName(ResonanceStatus status);
 char const* ResonanceTeamStatusName(ResonanceTeamStatus status);
@@ -203,6 +212,10 @@ struct ResonanceTargetState
     std::array<uint32, RESONANCE_STATUS_COUNT> drResetMs = {};
     uint32 lastTouchMs = 0;
     uint32 superconductUntilMs = 0; // Superconduct: the team's physical damage to this target is raised
+    uint32 penanceUntilMs = 0;      // Penance: the team's holy damage to this target splashes to its neighbours
+    uint32 secondWindUntilMs = 0;   // Second Wind: the team's hits on this target heal the hitter
+    uint32 secondWindSpellId = 0;   // the Second Wind Signal, which the heals are credited to
+    uint32 bastionUntilMs = 0;      // Bastion: this target's hits on the team are weakened
 
     bool IsActive(ResonanceStatus status, uint32 nowMs) const { return activeUntilMs[status] > nowMs; }
     float GetBuildup(ResonanceStatus status, uint32 nowMs) const;
@@ -233,6 +246,15 @@ struct ResonancePendingSignal
 
 // Superconduct: the team's physical damage to the target is multiplied by this while it lasts.
 constexpr float RESONANCE_SUPERCONDUCT_FACTOR = 1.2f;
+// Break: share of the target's armor the team's physical hits ignore while it is active.
+constexpr float RESONANCE_BREAK_ARMOR_IGNORE = 0.3f;
+// Penance: the team's holy damage to the target also hits enemies this close to it, for this share.
+constexpr float RESONANCE_PENANCE_RANGE = 10.0f;
+constexpr float RESONANCE_PENANCE_SPLASH = 0.5f;
+// Second Wind: share of each team hit on the target that heals the hitter.
+constexpr float RESONANCE_SECOND_WIND_LEECH = 0.1f;
+// Bastion: the target's damage to the team is multiplied by this while it lasts.
+constexpr float RESONANCE_BASTION_FACTOR = 0.8f;
 
 // One per team, stored on the team owner's CustomData.
 class ResonanceTeamData : public DataMap::Base

@@ -3,8 +3,9 @@
  * Released under GNU AGPL v3 license
  *
  * What each resonance reaction does beyond the Signal multiplier (PLAN section 4). Strength-only reactions
- * (Shatter, Ambush, Flare, Thermal Shock, Nightmare's hit, Eclipse, Prismatic, Purge's hit) are folded into the
- * multiplier by the engine; Superconduct's damage taken window is applied in ResonanceGuardian.cpp's hooks.
+ * (Shatter, Ambush, Flare, Thermal Shock, Nightmare's hit, Eclipse, Prismatic, Purge's hit, Fracture) are folded into
+ * the multiplier by the engine. Windows that change later hits (Superconduct, Penance, Second Wind, Bastion) are
+ * applied in ResonanceGuardian.cpp's hooks, which use the splash and leech helpers at the bottom of this file.
  */
 
 #include "CellImpl.h"
@@ -48,6 +49,13 @@ namespace
     constexpr float  ENCORE_TEAM_HEAL = 0.5f;
     constexpr float  BULWARK_BURST = 0.5f;
     constexpr float  CRUSH_MAX_ARMOR_COMPENSATION = 3.0f;
+    constexpr float  EXORCISED_TICK = 0.2f;          // three ticks, 2s apart: 60% of the hit over 6s
+    constexpr uint8  EXORCISED_TICKS = 3;
+    constexpr uint32 EXORCISED_TICK_MS = 2000;
+    constexpr float  NOVA_SPLASH = 0.5f;
+    // Veil of Shadow: a plain curse whose only effect is -50% healing taken, used by Ruin.
+    constexpr uint32 SPELL_RUIN_HEALING_CUT = 53803;
+    constexpr int32  RUIN_DURATION_MS = 8000;
 
     thread_local bool s_resolvingReaction = false;
 
@@ -220,6 +228,57 @@ namespace
             DealReactionDamage(caster, enemy, spellInfo, uint32(amount * OVERLOAD_SPLASH), SPELL_SCHOOL_MASK_ARCANE);
     }
 
+    // Exorcised: holy damage over time, and one Magic buff is dispelled from the target.
+    void Exorcised(Unit* caster, Unit* target, SpellInfo const* spellInfo, uint32 amount)
+    {
+        uint32 buffId = 0;
+        ObjectGuid buffCaster;
+        for (auto const& [auraId, aurApp] : target->GetAppliedAuras())
+        {
+            Aura const* aura = aurApp->GetBase();
+            if (aurApp->IsPositive() && !aura->IsPassive() && aura->GetSpellInfo()->Dispel == DISPEL_MAGIC)
+            {
+                buffId = auraId;
+                buffCaster = aura->GetCasterGUID();
+                break;
+            }
+        }
+
+        // Removed outside the loop: removal changes the aura map being walked
+        if (buffId)
+            target->RemoveAurasDueToSpellByDispel(buffId, spellInfo->Id, buffCaster, caster);
+
+        uint32 const tick = uint32(amount * EXORCISED_TICK);
+        uint32 const spellId = spellInfo->Id;
+        ObjectGuid const targetGuid = target->GetGUID();
+        for (uint8 i = 1; i <= EXORCISED_TICKS; ++i)
+        {
+            caster->m_Events.AddEventAtOffset([caster, targetGuid, spellId, tick]()
+            {
+                Unit* victim = ObjectAccessor::GetUnit(*caster, targetGuid);
+                if (SpellInfo const* tickInfo = sSpellMgr->GetSpellInfo(spellId))
+                    DealReactionDamage(caster, victim, tickInfo, tick, SPELL_SCHOOL_MASK_HOLY);
+            }, Milliseconds(i * EXORCISED_TICK_MS));
+        }
+    }
+
+    // Nova: a holy blast hits every enemy near the target.
+    void Nova(Player* owner, Unit* caster, Unit* target, SpellInfo const* spellInfo, uint32 amount)
+    {
+        for (Unit* enemy : EnemiesAround(owner, caster, target, BURST_RANGE))
+            DealReactionDamage(caster, enemy, spellInfo, uint32(amount * NOVA_SPLASH), SPELL_SCHOOL_MASK_HOLY);
+    }
+
+    // Ruin: the target receives less healing.
+    void Ruin(Unit* caster, Unit* target)
+    {
+        if (Aura* curse = caster->AddAura(SPELL_RUIN_HEALING_CUT, target))
+        {
+            curse->SetMaxDuration(RUIN_DURATION_MS);
+            curse->SetDuration(RUIN_DURATION_MS);
+        }
+    }
+
     void HealTeam(Player* owner, Unit* caster, SpellInfo const* spellInfo, uint32 amount)
     {
         for (Unit* member : TeamMembers(owner))
@@ -291,6 +350,21 @@ namespace
                 DealReactionDamage(caster, target, spellInfo, uint32(amount * BULWARK_BURST),
                     spellInfo->GetSchoolMask());
                 break;
+            case RESONANCE_REACTION_EXORCISED:
+                if (hasTarget)
+                    Exorcised(caster, target, spellInfo, amount);
+
+                break;
+            case RESONANCE_REACTION_NOVA:
+                if (hasTarget)
+                    Nova(owner, caster, target, spellInfo, amount);
+
+                break;
+            case RESONANCE_REACTION_RUIN:
+                if (hasTarget)
+                    Ruin(caster, target);
+
+                break;
             default:
                 break;
         }
@@ -325,5 +399,39 @@ void QueueResonanceReaction(Player* owner, Unit* caster, ResonancePendingSignal 
     caster->m_Events.AddEventAtOffset([caster, ownerGuid, pending, amount]()
     {
         RunReaction(caster, ownerGuid, pending, amount);
+    }, Milliseconds(0));
+}
+
+void QueueResonanceSplash(Player* owner, Unit* caster, Unit* target, SpellInfo const* spellInfo, uint32 amount)
+{
+    uint32 const splash = uint32(amount * RESONANCE_PENANCE_SPLASH);
+    if (!splash)
+        return;
+
+    ObjectGuid const ownerGuid = owner->GetGUID();
+    ObjectGuid const targetGuid = target->GetGUID();
+    uint32 const spellId = spellInfo->Id;
+    caster->m_Events.AddEventAtOffset([caster, ownerGuid, targetGuid, spellId, splash]()
+    {
+        Player* teamOwner = ObjectAccessor::GetPlayer(*caster, ownerGuid);
+        Unit* center = ObjectAccessor::GetUnit(*caster, targetGuid);
+        SpellInfo const* splashInfo = sSpellMgr->GetSpellInfo(spellId);
+        if (!teamOwner || !center || !splashInfo)
+            return;
+
+        for (Unit* enemy : EnemiesAround(teamOwner, caster, center, RESONANCE_PENANCE_RANGE))
+            DealReactionDamage(caster, enemy, splashInfo, splash, SPELL_SCHOOL_MASK_HOLY);
+    }, Milliseconds(0));
+}
+
+void QueueResonanceLeech(Unit* hitter, uint32 spellId, uint32 amount)
+{
+    if (!amount)
+        return;
+
+    hitter->m_Events.AddEventAtOffset([hitter, spellId, amount]()
+    {
+        if (SpellInfo const* healInfo = sSpellMgr->GetSpellInfo(spellId))
+            DealReactionHeal(hitter, hitter, healInfo, amount);
     }, Milliseconds(0));
 }

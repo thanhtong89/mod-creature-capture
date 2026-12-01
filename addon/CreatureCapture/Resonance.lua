@@ -15,7 +15,7 @@ local STATUS_NAMES = {
     "Stagger", "Pinned", "Airborne", "Terror", "Muted", "Exposed", "Distracted",
 }
 local STATUS_COUNT = 16
-local ELEMENT_MASK = 0x1FF -- Burn .. Break
+local ELEMENT_MASK = 0xFF -- Burn .. Radiance: what Prismatic reacts with (not Break)
 
 local TEAM_STATUS_NAMES = { [0] = "Recovery", "Ward", "Fervor" }
 local TEAM_STATUS_COUNT = 3
@@ -507,6 +507,7 @@ local GUIDE_ROUTES = {
     { "Physical", "Chill", "Shatter", "+50%", "Bleed" },
     { "Physical", "Stagger", "Crush", "ignores armor", "Break" },
     { "Physical", "Distracted", "Ambush", "+50%", "Bleed" },
+    { "Physical", "Radiance", "Nova", "8 yd holy splash 50%", "Exposed" },
     { "Fire", "Poison", "Combust", "8 yd splash 40%, Poisoned take full", "Burn" },
     { "Fire", "Bleed", "Cauterize", "your bleeds burst as fire", "Burn" },
     { "Fire", "Flux", "Flare", "+35%", "Burn" },
@@ -519,12 +520,18 @@ local GUIDE_ROUTES = {
     { "Shadow", "Terror", "Nightmare", "+40%, fears last 3s longer", "Blight" },
     { "Shadow", "Bleed", "Hemorrhage", "heals you 30% of hit", "Blight" },
     { "Shadow", "Radiance", "Eclipse", "+10% per chain link", "Muted" },
+    { "Shadow", "Break", "Ruin", "target healed 50% less for 8s", "Blight" },
     { "Arcane", "Muted", "Overload", "8 yd splash 40%", "Flux" },
-    { "Arcane", "any element", "Prismatic", "+20% per element used (max 3)", "Flux" },
+    { "Arcane", "Break", "Fracture", "+50%", "Exposed" },
+    { "Arcane", "any element", "Prismatic", "+20% per element used (max 3, not Break)", "Flux" },
     { "Holy", "Blight", "Purge", "+20%, team healed 10% of hit", "Radiance" },
+    { "Holy", "Burn", "Exorcised", "holy DoT 60% over 6s, dispels a buff", "Radiance" },
+    { "Holy", "Stagger", "Penance", "holy hits splash 50% within 10 yd, 4s", "Radiance" },
     { "Holy", "Recovery", "Smite", "+half of team's recent healing", "Ward" },
+    { "Heal", "Break", "Second Wind", "team hits on it heal 10%, 6s", "Recovery" },
     { "Heal", "chain 2+", "Encore", "heals whole team for half", "Ward" },
     { "Absorb", "Ward", "Bulwark", "shield bursts for half its size", "Stagger" },
+    { "Absorb", "Break", "Bastion", "its hits on your team -20%, 6s", "Ward" },
 }
 
 -- Where statuses come from (see Resonance.cpp classification)
@@ -595,7 +602,8 @@ function CC.ShowSignalGuide(owner)
 
     GameTooltip:AddLine(" ")
     GameTooltip:AddLine("Each link within the chain window is stronger; links must come from different guardians. "
-        .. "Exposed and Fervor add 25% each. Bosses take half until Break is active.", 0.6, 0.6, 0.6, true)
+        .. "Exposed and Fervor add 25% each. Bosses take half until Break is active, and keep Break when a Signal "
+        .. "reacts with it. While Break is up your team's physical hits ignore 30% of armor.", 0.6, 0.6, 0.6, true)
     GameTooltip:Show()
 end
 

@@ -25,7 +25,7 @@ local TEAM_INFO = {
 -- Team statuses a ready reaction uses up
 local TEAM_REACTION_STATUS = { Smite = 0, Bulwark = 1 }
 
-local ELEMENT_COUNT = 9 -- Burn .. Break: what Prismatic ("any element") reacts with
+local ELEMENT_COUNT = 8 -- Burn .. Radiance: what Prismatic ("any element") reacts with; not Break
 local ICON_SIZE = 14
 local ICON_GAP = 2
 local MAX_ICONS = 6
