@@ -1306,6 +1306,10 @@ end)
 SLASH_CCAPTURE1 = "/guardian"
 SLASH_CCAPTURE2 = "/ccapture"
 SlashCmdList["CCAPTURE"] = function(msg)
+    if CreatureCapture.HandleSlash and CreatureCapture.HandleSlash(msg) then
+        return
+    end
+
     if msg == "chain" and CreatureCapture.PrintChainReadout then
         CreatureCapture.PrintChainReadout()
         return

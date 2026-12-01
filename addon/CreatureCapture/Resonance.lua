@@ -2,6 +2,7 @@
 -- Signal button (bindable), Signal-ready glow on guardian frames, chain counter, reaction pop-up, status readout
 -- for the Signal target, and the team chain readout (guardian tooltips and /guardian chain).
 -- Server messages: RSLOT (per guardian Signal and statuses), RSTATE (status snapshot), SIGREADY, SIGNAL.
+-- RUNITS (per-enemy statuses) is passed on to Overlay.lua.
 
 local CC = CreatureCapture
 local MAX_SLOTS = CC.MAX_SLOTS
@@ -451,7 +452,20 @@ local function ParseState(payload)
     state.targetName = targetName or ""
     RefreshPanel()
     RefreshGlows()
+    if CC.OnResonanceState then
+        CC.OnResonanceState()
+    end
 end
+
+-- Shared with Overlay.lua
+CC.Resonance = {
+    STATUS_NAMES = STATUS_NAMES,
+    STATUS_COLORS = STATUS_COLORS,
+    TEAM_STATUS_NAMES = TEAM_STATUS_NAMES,
+    TEAM_STATUS_COLORS = TEAM_STATUS_COLORS,
+    ParseEntries = ParseEntries,
+    state = state,
+}
 
 function CC.OnResonanceMessage(msg)
     if msg:find("^RSLOT:") then
@@ -465,10 +479,21 @@ function CC.OnResonanceMessage(msg)
         state.readyReaction = reaction or ""
         RefreshPanel()
         RefreshGlows()
+        if CC.OnResonanceState then
+            CC.OnResonanceState()
+        end
     elseif msg:find("^SIGNAL:") then
         -- SIGNAL:<slot>:<reaction>:<multiplier>:<chain>
-        local _, _, reaction, multiplier, chain = strsplit(":", msg)
-        ShowReaction(reaction or "", multiplier or "1", tonumber(chain) or 1)
+        local _, slot, reaction, multiplier, chain = strsplit(":", msg)
+        reaction, multiplier, chain = reaction or "", multiplier or "1", tonumber(chain) or 1
+        -- Over the hit enemy's nameplate when it has one, else mid-screen
+        if not (CC.OnResonanceSignal and CC.OnResonanceSignal(tonumber(slot), reaction, multiplier, chain)) then
+            ShowReaction(reaction, multiplier, chain)
+        end
+    elseif msg:find("^RUNITS:") then
+        if CC.OnResonanceUnits then
+            CC.OnResonanceUnits(msg)
+        end
     end
 end
 

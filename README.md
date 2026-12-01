@@ -148,6 +148,18 @@ multiplier and chain link. Hover a guardian frame to see what it applies, what i
 whether it sets up the next guardian's Signal (Complete when its Signal leaves the status, Partial when only its
 spells build it, Broken otherwise); `/guardian chain` prints the same for the whole team.
 
+Enemies your team has tagged show their statuses as icons under their nameplates (turn enemy nameplates on with V): full
+colour with a timer while active, dimmed with a fill bar while building. The status a ready Signal would react with
+glows gold, and a star marks that enemy; Signals fire at your target, so target the starred enemy. Reactions pop up over
+the enemy's nameplate. Team statuses (Recovery, Ward, Fervor) show as icons under the guardian frames; hover them for
+what builds and uses each. `/guardian plates off` hides the nameplate icons. Nameplates carry no unit id in 3.3.5, so
+the addon matches them by what you target or mouse over, else by name and health: look-alike enemies with different
+statuses get no icons until you target or mouse over one, enemies beyond nameplate range get none, and addons that
+restyle nameplates may misplace them.
+
+To check addon changes without the game client, run `lua addon/tests/test_overlay.lua` (Lua 5.1, the client's
+version): it loads the addon against WoW API stubs and drives the nameplate overlay.
+
 A spell that fits several rows uses the first one listed. Exposed on the target and Fervor on your team each make a
 Signal 25% stronger; against a boss whose Break is not active a Signal does half.
 

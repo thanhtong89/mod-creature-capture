@@ -4,3 +4,4 @@
 ## SavedVariables: CreatureCaptureDB
 CreatureCapture.lua
 Resonance.lua
+Overlay.lua

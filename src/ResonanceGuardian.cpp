@@ -26,6 +26,7 @@
 #include "UnitScript.h"
 #include "WorldScript.h"
 
+#include <algorithm>
 #include <optional>
 #include <sstream>
 
@@ -581,8 +582,17 @@ namespace
     {
     public:
         std::string LastPayload;
+        std::string LastUnits;
+        uint32 UnitsSeq = 0;
         int32 Timer = 0;
     };
+
+    // Nameplate range in 3.3.5; units beyond it have no plate to draw on.
+    constexpr float ADDON_UNITS_RANGE = 40.0f;
+    constexpr std::size_t ADDON_UNITS_MAX = 8;
+    // Client-side cap on addon messages; the "CCAPTURE\t" prefix and the RUNITS header fit in the rest.
+    constexpr std::size_t ADDON_MESSAGE_MAX = 255;
+    constexpr std::size_t ADDON_UNITS_HEADER_MAX = 32;
 
     // "<id>=<deciseconds left>" for active statuses and "<id>~<buildup %>" for filling ones, comma separated.
     // msLeft(i) is 0 for an inactive status.
@@ -641,6 +651,111 @@ namespace
     }
 }
 
+namespace
+{
+    // What a ready Signal would react with on this unit: "<slot>.<status id>", "<slot>.t<team status id>",
+    // "<slot>.e" (any element) or "<slot>.c" (chain), or "-". Only enemy-status routes depend on the unit, so the
+    // others are shown on the Signal target alone.
+    std::string FormatUnitReady(Player* owner, ResonanceTeamData const& data,
+        std::vector<CapturedGuardianSignal> const& signals, Unit* unit, Unit* signalTarget, uint32 nowMs)
+    {
+        std::optional<SignalChoice> const choice = FindSignal(owner, data, signals, unit, nowMs);
+        if (!choice)
+            return "-";
+
+        ResonanceRoute const& route = *choice->route;
+        switch (route.triggerType)
+        {
+            case ResonanceTrigger::Status:
+                return Acore::StringFormat("{}.{}", choice->slot, route.trigger);
+            case ResonanceTrigger::AnyElement:
+                return Acore::StringFormat("{}.e", choice->slot);
+            case ResonanceTrigger::TeamStatus:
+                return unit == signalTarget ? Acore::StringFormat("{}.t{}", choice->slot, route.trigger) : "-";
+            case ResonanceTrigger::Chain:
+                return unit == signalTarget ? Acore::StringFormat("{}.c", choice->slot) : "-";
+        }
+
+        return "-";
+    }
+
+    // One entry per tagged enemy near the owner, nearest first:
+    // <guid hex>/<health>/<max health>/<ready>/<statuses>/<name>
+    std::vector<std::string> BuildAddonUnits(Player* owner, ResonanceTeamData const& data, uint32 nowMs)
+    {
+        std::vector<std::pair<float, Unit*>> units;
+        for (auto const& [guid, state] : data.Targets)
+        {
+            Unit* unit = ObjectAccessor::GetUnit(*owner, guid);
+            if (!unit || !unit->IsAlive() || !unit->IsInWorld())
+                continue;
+
+            float const dist = owner->GetDistance(unit);
+            if (dist <= ADDON_UNITS_RANGE)
+                units.emplace_back(dist, unit);
+        }
+
+        std::sort(units.begin(), units.end(), [](auto const& a, auto const& b) { return a.first < b.first; });
+
+        std::vector<CapturedGuardianSignal> const signals = GetCapturedGuardianSignals(owner);
+        Unit* signalTarget = ResolveSignalTarget(owner, signals);
+
+        std::vector<std::string> entries;
+        for (auto const& [dist, unit] : units)
+        {
+            ResonanceTargetState const* state = data.GetTarget(unit->GetGUID());
+            std::string const statuses = FormatAddonStatuses(RESONANCE_STATUS_COUNT,
+                [&](uint8 i) { return state->activeUntilMs[i] > nowMs ? state->activeUntilMs[i] - nowMs : 0; },
+                [&](uint8 i) { return state->GetBuildup(ResonanceStatus(i), nowMs); });
+            if (statuses.empty())
+                continue;
+
+            std::string name = unit->GetName();
+            name.erase(std::remove(name.begin(), name.end(), ';'), name.end());
+
+            entries.push_back(Acore::StringFormat("{:016X}/{}/{}/{}/{}/{}", unit->GetGUID().GetRawValue(),
+                unit->GetHealth(), unit->GetMaxHealth(),
+                FormatUnitReady(owner, data, signals, unit, signalTarget, nowMs), statuses, name));
+            if (entries.size() >= ADDON_UNITS_MAX)
+                break;
+        }
+
+        return entries;
+    }
+
+    // RUNITS:<seq>:<part>:<parts>:<entry>;<entry>... split so each message fits the addon message cap. The addon
+    // replaces its unit list once every part of a seq arrived; an empty list is one part with no entries.
+    void SendAddonUnits(Player* player, ResonanceAddonState& addonState, std::vector<std::string> const& entries)
+    {
+        std::string joined;
+        for (std::string const& entry : entries)
+            joined += entry + ';';
+
+        if (joined == addonState.LastUnits)
+            return;
+
+        addonState.LastUnits = joined;
+        addonState.UnitsSeq = (addonState.UnitsSeq + 1) % 1000;
+
+        std::size_t const budget = ADDON_MESSAGE_MAX - ADDON_UNITS_HEADER_MAX;
+        std::vector<std::string> parts(1);
+        for (std::string const& entry : entries)
+        {
+            if (!parts.back().empty() && parts.back().size() + entry.size() + 1 > budget)
+                parts.emplace_back();
+
+            if (!parts.back().empty())
+                parts.back() += ';';
+
+            parts.back() += entry.substr(0, budget);
+        }
+
+        for (std::size_t i = 0; i < parts.size(); ++i)
+            SendCapturedGuardianAddonMessage(player,
+                Acore::StringFormat("RUNITS:{}:{}:{}:{}", addonState.UnitsSeq, i + 1, parts.size(), parts[i]));
+    }
+}
+
 class CaptureResonancePlayerScript : public PlayerScript
 {
 public:
@@ -662,13 +777,16 @@ public:
             return;
 
         state->Timer = ADDON_STATE_INTERVAL_MS;
-        std::string payload = HasActiveCapturedGuardian(player) ? BuildAddonState(player, *data, ResonanceNowMs())
-                                                                : std::string("RSTATE:0:0:-1::::");
-        if (payload == state->LastPayload)
-            return;
+        uint32 const nowMs = ResonanceNowMs();
+        bool const active = HasActiveCapturedGuardian(player);
+        std::string payload = active ? BuildAddonState(player, *data, nowMs) : std::string("RSTATE:0:0:-1::::");
+        if (payload != state->LastPayload)
+        {
+            SendCapturedGuardianAddonMessage(player, payload);
+            state->LastPayload = std::move(payload);
+        }
 
-        SendCapturedGuardianAddonMessage(player, payload);
-        state->LastPayload = std::move(payload);
+        SendAddonUnits(player, *state, active ? BuildAddonUnits(player, *data, nowMs) : std::vector<std::string>());
     }
 };
 
