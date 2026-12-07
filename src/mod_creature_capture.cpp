@@ -12,14 +12,17 @@
 #include "Config.h"
 #include "Creature.h"
 #include "CreatureAI.h"
+#include "CreatureCapture.h"
 #include "DatabaseEnv.h"
 #include "DataMap.h"
+#include "DBCStores.h"
 #include "ItemScript.h"
 #include "Map.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Pet.h"
 #include "Player.h"
+#include "Resonance.h"
 #include "ScriptedGossip.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -30,11 +33,12 @@
 #include "TemporarySummon.h"
 #include "Unit.h"
 #include "WorldPacket.h"
-#include "DBCStores.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <iomanip>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <unordered_map>
@@ -150,12 +154,17 @@ static uint32 CalculateResourceSwitchCost(uint8 level)
     return static_cast<uint32>(cost * 10000); // gold to copper
 }
 
-// Cost in copper to preserve a slot's progress on release: floor(0.5 * 1.1^level) gold.
-// Returns 0 for very low levels (effectively free).
-static uint32 CalculatePreserveCost(uint8 level)
+// Formats a copper amount as "Xg Ys Zc", omitting zero parts ("0c" if all are zero).
+static std::string FormatMoney(uint32 copper)
 {
-    uint32 gold = static_cast<uint32>(std::floor(0.5 * std::pow(1.1, static_cast<double>(level))));
-    return gold * 10000;
+    std::string out;
+    if (uint32 gold = copper / 10000)
+        out += std::to_string(gold) + "g";
+    if (uint32 silver = (copper % 10000) / 100)
+        out += (out.empty() ? "" : " ") + std::to_string(silver) + "s";
+    if (uint32 rest = copper % 100)
+        out += (out.empty() ? "" : " ") + std::to_string(rest) + "c";
+    return out.empty() ? "0c" : out;
 }
 
 // ============================================================================
@@ -297,6 +306,7 @@ class CapturedGuardianData;
 static void SendGuardianBonuses(Player* player, uint8 slot, GuardianSlotData const& s);
 static void SendFullSlotState(Player* player, uint8 slot, GuardianSlotData const& slotData);
 static void SendAllSlotsState(Player* player);
+static void SendGuardianResonance(Player* player, uint8 slot, GuardianSlotData const& slotData);
 
 // ============================================================================
 // Data Structures
@@ -312,6 +322,7 @@ struct GuardianSlotData
     uint8  guardianPowerType = 0;
     uint8  archetype        = ARCHETYPE_DPS;
     uint32 spellSlots[MAX_GUARDIAN_SPELLS] = {};
+    uint8  signalSlot       = GUARDIAN_NO_SIGNAL_SLOT; // spell slot fired as the resonance Signal
     uint32 displayId        = 0;
     int8   equipmentId      = 0;
     bool   powerChosen      = false;
@@ -358,6 +369,7 @@ struct GuardianSlotData
         guardianPowerType = 0;
         archetype = ARCHETYPE_DPS;
         memset(spellSlots, 0, sizeof(spellSlots));
+        signalSlot = GUARDIAN_NO_SIGNAL_SLOT;
         displayId = 0;
         equipmentId = 0;
         powerChosen = false;
@@ -406,7 +418,7 @@ struct GuardianSlotData
         rangedDps = false;
         dismissed = false;
         savedToDb = false;
-        // spellSlots and all bonus stats intentionally preserved
+        // spellSlots, signalSlot and all bonus stats intentionally preserved
     }
 
     bool HasPreservedProgress() const
@@ -424,9 +436,29 @@ struct GuardianSlotData
             || bonusResFrost != 0 || bonusResShadow != 0 || bonusResArcane != 0;
     }
 
+    // Sum of all accumulated bonus stat points, regardless of stat type.
+    uint32 TotalBonusPoints() const
+    {
+        int64 total = int64(bonusStrength) + bonusAgility + bonusIntellect + bonusStamina
+            + bonusAttackPower + bonusSpellPower + bonusCritRating + bonusDodgeRating
+            + bonusParryRating + bonusHasteRating + bonusHitRating + bonusArmorPenRating
+            + bonusExpertiseRating + bonusBlockRating + bonusBlockValue
+            + bonusArmor + int64(std::lround(bonusWeaponDmg))
+            + bonusResHoly + bonusResFire + bonusResNature + bonusResFrost + bonusResShadow + bonusResArcane;
+        return total > 0 ? static_cast<uint32>(std::min<int64>(total, std::numeric_limits<uint32>::max())) : 0;
+    }
+
     bool IsOccupied() const { return guardianEntry != 0; }
     bool IsActive()   const { return !guardianGuid.IsEmpty(); }
 };
+
+// Cost in copper to preserve a slot's progress on release: 1 silver per accumulated bonus stat point.
+static uint32 CalculatePreserveCost(GuardianSlotData const& slot)
+{
+    constexpr uint32 COPPER_PER_POINT = 100;
+    uint64 cost = uint64(slot.TotalBonusPoints()) * COPPER_PER_POINT;
+    return static_cast<uint32>(std::min<uint64>(cost, MAX_MONEY_AMOUNT));
+}
 
 class CapturedGuardianData : public DataMap::Base
 {
@@ -653,6 +685,13 @@ public:
 
     uint32 const* GetSpells() const { return _spellSlots; }
 
+    // Cooldown after a Signal (cast triggered, so the spell system started none).
+    void StartSignalCooldown(uint32 spellId, uint32 minMs)
+    {
+        if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
+            ApplySpellCooldown(spellId, spellInfo, minMs);
+    }
+
     void UpdateAI(uint32 diff) override
     {
         if (!me->IsAlive())
@@ -664,6 +703,13 @@ public:
             _tauntTimer -= diff;
         if (_repositionTimer > 0)
             _repositionTimer -= diff;
+
+        _resonanceTimer -= diff;
+        if (_resonanceTimer <= 0)
+        {
+            _resonanceTimer = 1000;
+            GetResonanceWantedStatuses(me, me->GetVictim(), _resonanceTeamWanted, _resonanceOwnWanted);
+        }
 
         // Update owner reference
         _updateTimer -= diff;
@@ -1000,7 +1046,12 @@ public:
         if (!summon || !_owner)
             return;
 
-        summon->SetOwnerGUID(_owner->GetGUID());
+        // Minion-type summons are registered in the guardian's control set, which requires the guardian to stay their
+        // owner: re-parenting them makes SetMinion(false) bail on despawn and leaves a dangling pointer behind.
+        // Keeping the guardian as owner also lets the core unsummon them along with it.
+        if (!summon->HasUnitTypeMask(UNIT_MASK_MINION))
+            summon->SetOwnerGUID(_owner->GetGUID());
+
         summon->SetCreatorGUID(_owner->GetGUID());
         summon->SetFaction(_owner->GetFaction());
         summon->RemoveUnitFlag(UNIT_FLAG_IMMUNE_TO_PC);
@@ -1655,6 +1706,8 @@ private:
         if (!target)
             return;
 
+        SpellInfo const* bestInfo = nullptr;
+        int32 bestScore = 0;
         for (uint32 i = 0; i < MAX_GUARDIAN_SPELLS; ++i)
         {
             uint32 spellId = _spellSlots[i];
@@ -1684,10 +1737,19 @@ private:
             if (isPeriodic && target->HasAura(spellId, me->GetGUID()))
                 continue;
 
-            me->CastSpell(target, spellId, false);
-            ApplySpellCooldown(spellId, spellInfo);
-            break;
+            int32 const score = ResonanceSpellScore(spellInfo, i);
+            if (!bestInfo || score > bestScore)
+            {
+                bestInfo = spellInfo;
+                bestScore = score;
+            }
         }
+
+        if (!bestInfo)
+            return;
+
+        me->CastSpell(target, bestInfo->Id, false);
+        ApplySpellCooldown(bestInfo->Id, bestInfo);
     }
 
     bool DoCastRangedOffensiveSpells()
@@ -1699,6 +1761,8 @@ private:
         if (!target)
             return false;
 
+        SpellInfo const* bestInfo = nullptr;
+        int32 bestScore = 0;
         for (uint32 i = 0; i < MAX_GUARDIAN_SPELLS; ++i)
         {
             uint32 spellId = _spellSlots[i];
@@ -1736,12 +1800,20 @@ private:
             if (isPeriodic && target->HasAura(spellId, me->GetGUID()))
                 continue;
 
-            me->CastSpell(target, spellId, false);
-            ApplySpellCooldown(spellId, spellInfo);
-            return true;
+            int32 const score = ResonanceSpellScore(spellInfo, i);
+            if (!bestInfo || score > bestScore)
+            {
+                bestInfo = spellInfo;
+                bestScore = score;
+            }
         }
 
-        return false;
+        if (!bestInfo)
+            return false;
+
+        me->CastSpell(target, bestInfo->Id, false);
+        ApplySpellCooldown(bestInfo->Id, bestInfo);
+        return true;
     }
 
     bool DoCastFreeOffensiveSpells(bool rangedOnly = false)
@@ -1753,6 +1825,8 @@ private:
         if (!target)
             return false;
 
+        SpellInfo const* bestInfo = nullptr;
+        int32 bestScore = 0;
         for (uint32 i = 0; i < MAX_GUARDIAN_SPELLS; ++i)
         {
             uint32 spellId = _spellSlots[i];
@@ -1793,12 +1867,20 @@ private:
             if (isPeriodic && target->HasAura(spellId, me->GetGUID()))
                 continue;
 
-            me->CastSpell(target, spellId, false);
-            ApplySpellCooldown(spellId, spellInfo);
-            return true;
+            int32 const score = ResonanceSpellScore(spellInfo, i);
+            if (!bestInfo || score > bestScore)
+            {
+                bestInfo = spellInfo;
+                bestScore = score;
+            }
         }
 
-        return false;
+        if (!bestInfo)
+            return false;
+
+        me->CastSpell(target, bestInfo->Id, false);
+        ApplySpellCooldown(bestInfo->Id, bestInfo);
+        return true;
     }
 
     // DPS emergency heals: cast healing spells on self or fellow guardians below threshold.
@@ -2260,6 +2342,8 @@ private:
         if (!target)
             return false;
 
+        SpellInfo const* bestInfo = nullptr;
+        int32 bestScore = 0;
         for (uint32 i = 0; i < MAX_GUARDIAN_SPELLS; ++i)
         {
             uint32 spellId = _spellSlots[i];
@@ -2304,14 +2388,37 @@ private:
                 !me->IsWithinDistInMap(target, spellInfo->GetMaxRange(false)))
                 continue;
 
-            me->CastSpell(target, spellId, false);
-            ApplySpellCooldown(spellId, spellInfo);
-            return true;
+            int32 const score = ResonanceSpellScore(spellInfo, i);
+            if (!bestInfo || score > bestScore)
+            {
+                bestInfo = spellInfo;
+                bestScore = score;
+            }
         }
-        return false;
+
+        if (!bestInfo)
+            return false;
+
+        me->CastSpell(target, bestInfo->Id, false);
+        ApplySpellCooldown(bestInfo->Id, bestInfo);
+        return true;
     }
 
-    void ApplySpellCooldown(uint32 spellId, SpellInfo const* spellInfo)
+    // Spell choice among usable slots: slot order, except that a spell building a status a Signal on the team is
+    // waiting for goes first (a teammate's Signal before this guardian's own). Never fires a Signal itself.
+    int32 ResonanceSpellScore(SpellInfo const* spellInfo, uint32 slot) const
+    {
+        uint32 const builds = GetResonanceSpellStatuses(spellInfo);
+        int32 score = -int32(slot);
+        if (builds & _resonanceTeamWanted)
+            score += 2 * MAX_GUARDIAN_SPELLS;
+        else if (builds & _resonanceOwnWanted)
+            score += MAX_GUARDIAN_SPELLS;
+
+        return score;
+    }
+
+    void ApplySpellCooldown(uint32 spellId, SpellInfo const* spellInfo, uint32 minMs = 0)
     {
         uint32 cooldown = spellInfo->RecoveryTime;
         if (spellInfo->CategoryRecoveryTime > cooldown)
@@ -2322,6 +2429,7 @@ private:
             cooldown = 2000;
 
         cooldown += urand(500, 1500);
+        cooldown = std::max(cooldown, minMs);
 
         if (cooldown > 0)
             me->AddSpellCooldown(spellId, 0, cooldown);
@@ -2343,6 +2451,9 @@ private:
     int32 _tauntTimer = 0;
     int32 _healthPowerSyncTimer = 1000;
     int32 _repositionTimer = 0;
+    int32 _resonanceTimer = 0;
+    uint32 _resonanceTeamWanted = 0; // enemy statuses a teammate's Signal is waiting for
+    uint32 _resonanceOwnWanted = 0;  // enemy statuses this guardian's own Signal is waiting for
     Position _preRetreatPos;        // guardian position before last retreat
     bool  _retreatPending  = false;
     bool  _hasTauntSpell;
@@ -2363,8 +2474,16 @@ static void SendFullSlotState(Player* player, uint8 slot, GuardianSlotData const
     SendGuardianPower(player, slot, slotData.guardianPowerType);
     SendGuardianEntry(player, slot, slotData.guardianEntry);
     SendGuardianBonuses(player, slot, slotData);
+    SendGuardianResonance(player, slot, slotData);
     if (slotData.IsActive())
         SendGuardianGuid(player, slot, slotData.guardianGuid);
+}
+
+// RSLOT:<slot>:<signal spell>:<status masks> (see BuildResonanceSlotPayload)
+static void SendGuardianResonance(Player* player, uint8 slot, GuardianSlotData const& slotData)
+{
+    SendCapturedGuardianAddonMessage(player, "RSLOT:" + std::to_string(slot) + ":"
+        + BuildResonanceSlotPayload(slotData.spellSlots, MAX_GUARDIAN_SPELLS, slotData.signalSlot));
 }
 
 static void SendAllSlotsState(Player* player)
@@ -2563,17 +2682,17 @@ static void DeserializeSpells(std::string const& str, uint32* spells)
     }
 }
 
-// Populate initial spells from creature template and SmartAI combat scripts.
+// Collect a creature's own spells from its template and SmartAI combat scripts.
 // Pass a live Creature* to enable difficulty-aware template selection and
 // spell ID resolution (e.g. heroic variants); pass nullptr to use the base
 // template only (e.g. GM commands where no live creature is available).
-static void PopulateDefaultSpells(uint32 creatureEntry, uint32* spells, Creature* creature = nullptr)
+static std::vector<uint32> GetDefaultSpells(uint32 creatureEntry, Creature* creature)
 {
-    memset(spells, 0, sizeof(uint32) * MAX_GUARDIAN_SPELLS);
+    std::vector<uint32> defaults;
 
     CreatureTemplate const* baseCt = sObjectMgr->GetCreatureTemplate(creatureEntry);
     if (!baseCt)
-        return;
+        return defaults;
 
     CreatureTemplate const* diffCt = creature ? creature->GetCreatureTemplate() : baseCt;
 
@@ -2612,16 +2731,57 @@ static void PopulateDefaultSpells(uint32 creatureEntry, uint32* spells, Creature
         } while (result->NextRow());
     }
 
-    // Resolve to difficulty-appropriate spell IDs and fill slots
-    uint32 slot = 0;
+    // Resolve to difficulty-appropriate spell IDs
     for (uint32 spellId : spellSet)
     {
-        if (slot >= MAX_GUARDIAN_SPELLS)
-            break;
         uint32 resolved = creature ? sSpellMgr->GetSpellIdForDifficulty(spellId, creature) : spellId;
-        if (sSpellMgr->GetSpellInfo(resolved))
-            spells[slot++] = resolved;
+        if (sSpellMgr->GetSpellInfo(resolved)
+            && std::find(defaults.begin(), defaults.end(), resolved) == defaults.end())
+            defaults.push_back(resolved);
     }
+
+    return defaults;
+}
+
+// Builds the spell list for a newly captured guardian: spells preserved in the slot
+// keep their positions, and the creature's own spells fill the remaining empty slots.
+// Default spells that do not fit are reported to the player.
+static void BuildCaptureSpells(Player* player, GuardianSlotData const& slotData, uint32 creatureEntry,
+    Creature* creature, uint32* spells)
+{
+    memcpy(spells, slotData.spellSlots, sizeof(uint32) * MAX_GUARDIAN_SPELLS);
+
+    std::vector<uint32> dropped;
+    uint32 nextSlot = 0;
+    for (uint32 spellId : GetDefaultSpells(creatureEntry, creature))
+    {
+        if (std::find(spells, spells + MAX_GUARDIAN_SPELLS, spellId) != spells + MAX_GUARDIAN_SPELLS)
+            continue;
+
+        while (nextSlot < MAX_GUARDIAN_SPELLS && spells[nextSlot] != 0)
+            ++nextSlot;
+
+        if (nextSlot < MAX_GUARDIAN_SPELLS)
+            spells[nextSlot++] = spellId;
+        else
+            dropped.push_back(spellId);
+    }
+
+    if (dropped.empty())
+        return;
+
+    std::ostringstream ss;
+    for (size_t i = 0; i < dropped.size(); ++i)
+    {
+        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(dropped[i]);
+        if (i)
+            ss << ", ";
+
+        ss << (spellInfo ? spellInfo->SpellName[0] : "Unknown") << " (" << dropped[i] << ")";
+    }
+
+    ChatHandler(player->GetSession()).PSendSysMessage(
+        "|cffff6600[Capture]|r No free spell slots for: {}", ss.str());
 }
 
 // ============================================================================
@@ -2646,8 +2806,8 @@ static void SaveGuardianSlotToDb(Player* player, GuardianSlotData* slotData, uin
         "bonus_strength, bonus_agility, bonus_intellect, bonus_stamina, bonus_attack_power, bonus_spell_power, "
         "bonus_crit_rating, bonus_dodge_rating, bonus_parry_rating, bonus_haste_rating, bonus_hit_rating, "
         "bonus_arpen_rating, bonus_expertise_rating, bonus_block_rating, bonus_block_value, bonus_armor, bonus_weapon_dmg, "
-        "bonus_res_holy, bonus_res_fire, bonus_res_nature, bonus_res_frost, bonus_res_shadow, bonus_res_arcane, save_time) "
-        "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, '{}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, UNIX_TIMESTAMP())",
+        "bonus_res_holy, bonus_res_fire, bonus_res_nature, bonus_res_frost, bonus_res_shadow, bonus_res_arcane, signal_slot, save_time) "
+        "VALUES ({}, {}, {}, {}, {}, {}, {}, {}, '{}', {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, UNIX_TIMESTAMP())",
         ownerGuid,
         slotData->guardianEntry,
         slotData->guardianLevel,
@@ -2684,7 +2844,8 @@ static void SaveGuardianSlotToDb(Player* player, GuardianSlotData* slotData, uin
         slotData->bonusResNature,
         slotData->bonusResFrost,
         slotData->bonusResShadow,
-        slotData->bonusResArcane
+        slotData->bonusResArcane,
+        slotData->signalSlot
     );
     CharacterDatabase.CommitTransaction(trans);
     slotData->savedToDb = true;
@@ -2709,7 +2870,7 @@ static void LoadGuardiansFromDb(Player* player)
         "bonus_strength, bonus_agility, bonus_intellect, bonus_stamina, bonus_attack_power, bonus_spell_power, "
         "bonus_crit_rating, bonus_dodge_rating, bonus_parry_rating, bonus_haste_rating, bonus_hit_rating, "
         "bonus_arpen_rating, bonus_expertise_rating, bonus_block_rating, bonus_block_value, bonus_armor, bonus_weapon_dmg, "
-        "bonus_res_holy, bonus_res_fire, bonus_res_nature, bonus_res_frost, bonus_res_shadow, bonus_res_arcane "
+        "bonus_res_holy, bonus_res_fire, bonus_res_nature, bonus_res_frost, bonus_res_shadow, bonus_res_arcane, signal_slot "
         "FROM character_guardian WHERE owner = {}",
         ownerGuid
     );
@@ -2762,6 +2923,10 @@ static void LoadGuardiansFromDb(Player* player)
         s.bonusResFrost     = fields[33].Get<int32>();
         s.bonusResShadow    = fields[34].Get<int32>();
         s.bonusResArcane    = fields[35].Get<int32>();
+        s.signalSlot        = fields[36].Get<uint8>();
+        if (s.signalSlot >= MAX_GUARDIAN_SPELLS)
+            s.signalSlot = GUARDIAN_NO_SIGNAL_SLOT;
+
         s.savedToDb         = true;
     }
     while (result->NextRow());
@@ -3512,10 +3677,7 @@ static void DoCapture(Player* player, Creature* target, uint8 slotIndex)
     CapturedGuardianData* data = player->CustomData.GetDefault<CapturedGuardianData>("CapturedGuardian");
     GuardianSlotData& s = data->slots[slotIndex];
     uint32 spells[MAX_GUARDIAN_SPELLS];
-    if (s.HasPreservedProgress())
-        memcpy(spells, s.spellSlots, sizeof(spells));
-    else
-        PopulateDefaultSpells(entry, spells, target);
+    BuildCaptureSpells(player, s, entry, target, spells);
 
     target->DespawnOrUnsummon();
 
@@ -3536,8 +3698,7 @@ static void DoCapture(Player* player, Creature* target, uint8 slotIndex)
     s.archetype         = ARCHETYPE_DPS;
     s.displayId         = capturedDisplayId;
     s.equipmentId       = capturedEquipmentId;
-    if (!s.HasPreservedProgress())
-        memcpy(s.spellSlots, spells, sizeof(spells));
+    memcpy(s.spellSlots, spells, sizeof(spells));
 
     SaveGuardianSlotToDb(player, &s, slotIndex);
     ChatHandler(player->GetSession()).PSendSysMessage(
@@ -3598,6 +3759,9 @@ public:
             { "swap",       HandleSwapCommand,           SEC_PLAYER,        Console::No },
             { "feed",       HandleFeedCommand,           SEC_PLAYER,        Console::No },
             { "feedpreview", HandleFeedPreviewCommand,   SEC_PLAYER,        Console::No },
+            { "resonance",  HandleResonanceDebugCommand, SEC_PLAYER,        Console::No },
+            { "signal",     HandleResonanceSignalCommand, SEC_PLAYER,       Console::No },
+            { "fire",       HandleResonanceFireCommand,   SEC_PLAYER,       Console::No },
         };
 
         static ChatCommandTable commandTable =
@@ -3666,10 +3830,7 @@ public:
         uint8 level = player->GetLevel();
         GuardianSlotData& s = data->slots[emptySlot];
         uint32 spells[MAX_GUARDIAN_SPELLS];
-        if (s.HasPreservedProgress())
-            memcpy(spells, s.spellSlots, sizeof(spells));
-        else
-            PopulateDefaultSpells(creatureEntry, spells);
+        BuildCaptureSpells(player, s, creatureEntry, nullptr, spells);
 
         TempSummon* guardian = SummonCapturedGuardian(player, creatureEntry, level, ARCHETYPE_DPS, spells,
             static_cast<uint8>(emptySlot));
@@ -3688,8 +3849,7 @@ public:
         s.archetype         = ARCHETYPE_DPS;
         s.displayId         = guardian->GetDisplayId();
         s.equipmentId       = 0;
-        if (!s.HasPreservedProgress())
-            memcpy(s.spellSlots, spells, sizeof(spells));
+        memcpy(s.spellSlots, spells, sizeof(spells));
 
         SaveGuardianSlotToDb(player, &s, static_cast<uint8>(emptySlot));
 
@@ -3756,6 +3916,12 @@ public:
             handler->PSendSysMessage("Resource: {} ({})", PowerTypeName(s.guardianPowerType),
                 s.powerChosen ? "chosen" : "default");
             handler->PSendSysMessage("Status: {}", s.IsActive() ? "Active" : "Stored");
+            if (s.signalSlot < MAX_GUARDIAN_SPELLS && s.spellSlots[s.signalSlot])
+            {
+                SpellInfo const* signalInfo = sSpellMgr->GetSpellInfo(s.spellSlots[s.signalSlot]);
+                handler->PSendSysMessage("Signal: {} (spell slot {})",
+                    signalInfo ? signalInfo->SpellName[0] : "Unknown", s.signalSlot + 1);
+            }
 
             // Bonus stats
             bool anyBonus = s.bonusStrength > 0 || s.bonusAgility > 0 ||
@@ -3932,12 +4098,20 @@ public:
             ai->SetSpell(slotIdx, spellId);
 
         s.spellSlots[slotIdx] = spellId;
+        bool const lostSignal = s.signalSlot == slotIdx && !IsResonanceSignalSpell(spellInfo);
+        if (lostSignal)
+            s.signalSlot = GUARDIAN_NO_SIGNAL_SLOT;
+
         SaveGuardianSlotToDb(player, &s, static_cast<uint8>(guardianSlot));
 
         handler->PSendSysMessage("|cff00ff00[Guardian]|r Learned {} in slot {}.",
             spellInfo->SpellName[0], slot);
+        if (lostSignal)
+            handler->PSendSysMessage("|cffff0000[Guardian]|r {} cannot be a Signal; this guardian no longer has one.",
+                spellInfo->SpellName[0]);
 
         SendGuardianSpells(player, static_cast<uint8>(guardianSlot), s.spellSlots);
+        SendGuardianResonance(player, static_cast<uint8>(guardianSlot), s);
 
         return true;
     }
@@ -3994,11 +4168,19 @@ public:
             ai->SetSpell(slotIdx, 0);
 
         s.spellSlots[slotIdx] = 0;
+        bool const lostSignal = s.signalSlot == slotIdx;
+        if (lostSignal)
+            s.signalSlot = GUARDIAN_NO_SIGNAL_SLOT;
+
         SaveGuardianSlotToDb(player, &s, static_cast<uint8>(guardianSlot));
 
         handler->PSendSysMessage("|cff00ff00[Guardian]|r Unlearned {} from slot {}.", spellName, slot);
+        if (lostSignal)
+            handler->PSendSysMessage("|cff00ff00[Guardian]|r {} was this guardian's Signal; it no longer has one.",
+                spellName);
 
         SendGuardianSpells(player, static_cast<uint8>(guardianSlot), s.spellSlots);
+        SendGuardianResonance(player, static_cast<uint8>(guardianSlot), s);
 
         return true;
     }
@@ -4035,6 +4217,11 @@ public:
         uint32 idx2 = slot2 - 1;
 
         std::swap(s.spellSlots[idx1], s.spellSlots[idx2]);
+        // The Signal designation follows its spell
+        if (s.signalSlot == idx1)
+            s.signalSlot = static_cast<uint8>(idx2);
+        else if (s.signalSlot == idx2)
+            s.signalSlot = static_cast<uint8>(idx1);
 
         Creature* guardian = ObjectAccessor::GetCreature(*player, s.guardianGuid);
         if (guardian)
@@ -4049,6 +4236,7 @@ public:
 
         SaveGuardianSlotToDb(player, &s, static_cast<uint8>(guardianSlot));
         SendGuardianSpells(player, static_cast<uint8>(guardianSlot), s.spellSlots);
+        SendGuardianResonance(player, static_cast<uint8>(guardianSlot), s);
 
         return true;
     }
@@ -4726,15 +4914,10 @@ public:
                 CreatureTemplate const* cInfo = sObjectMgr->GetCreatureTemplate(s.guardianEntry);
                 std::string name = cInfo ? cInfo->Name : "Guardian";
 
-                uint32 preserveCost = CalculatePreserveCost(player->GetLevel());
-                std::string preserveLabel;
-                if (preserveCost == 0)
-                    preserveLabel = "Preserve slot progress (free) — new guardian inherits spells & stats";
-                else
-                {
-                    uint32 gold = preserveCost / 10000;
-                    preserveLabel = "Preserve slot progress (" + std::to_string(gold) + "g) — new guardian inherits spells & stats";
-                }
+                uint32 preserveCost = CalculatePreserveCost(s);
+                std::string preserveLabel = "Preserve slot progress ("
+                    + (preserveCost == 0 ? std::string("free") : FormatMoney(preserveCost))
+                    + ") — new guardian inherits spells & stats";
 
                 ClearGossipMenuFor(player);
                 AddGossipItemFor(player, GOSSIP_ICON_MONEY_BAG, preserveLabel,
@@ -4756,12 +4939,11 @@ public:
                 if (!s.IsOccupied())
                     return;
 
-                uint32 preserveCost = CalculatePreserveCost(player->GetLevel());
-                if (player->GetMoney() < preserveCost)
+                uint32 preserveCost = CalculatePreserveCost(s);
+                if (!player->HasEnoughMoney(preserveCost))
                 {
-                    uint32 gold = preserveCost / 10000;
                     ChatHandler(player->GetSession()).PSendSysMessage(
-                        "|cffff0000[Tesseract]|r Not enough gold. Cost: {}g.", gold);
+                        "|cffff0000[Tesseract]|r Not enough money. Cost: {}.", FormatMoney(preserveCost));
                     return;
                 }
 
@@ -5092,24 +5274,114 @@ public:
 // ============================================================================
 
 // Helper: find the GuardianSlotData for a unit if it's a captured guardian
-static GuardianSlotData* FindGuardianSlot(Unit const* unit)
+Player* GetCapturedGuardianOwner(Unit const* unit)
 {
     if (!unit || !unit->IsCreature())
         return nullptr;
 
-    Creature const* creature = unit->ToCreature();
-    CapturedGuardianAI const* ai = dynamic_cast<CapturedGuardianAI const*>(creature->AI());
-    if (!ai)
+    if (!dynamic_cast<CapturedGuardianAI const*>(unit->ToCreature()->AI()))
         return nullptr;
 
-    ObjectGuid ownerGuid = creature->GetOwnerGUID();
+    ObjectGuid ownerGuid = unit->GetOwnerGUID();
     if (ownerGuid.IsEmpty())
         return nullptr;
 
-    Player* owner = ObjectAccessor::GetPlayer(*creature, ownerGuid);
+    return ObjectAccessor::GetPlayer(*unit, ownerGuid);
+}
+
+bool HasActiveCapturedGuardian(Player* player)
+{
+    CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian");
+    if (!data)
+        return false;
+
+    for (GuardianSlotData const& slot : data->slots)
+        if (slot.IsActive())
+            return true;
+
+    return false;
+}
+
+std::vector<ObjectGuid> GetSummonedCapturedGuardians(Player* player)
+{
+    std::vector<ObjectGuid> guids;
+    if (CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian"))
+        for (GuardianSlotData const& slot : data->slots)
+            if (slot.IsActive())
+                guids.push_back(slot.guardianGuid);
+
+    return guids;
+}
+
+std::vector<CapturedGuardianSignal> GetCapturedGuardianSignals(Player* player)
+{
+    std::vector<CapturedGuardianSignal> signals;
+    CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian");
+    if (!data)
+        return signals;
+
+    for (uint8 i = 0; i < MAX_GUARDIAN_SLOTS; ++i)
+    {
+        GuardianSlotData const& slot = data->slots[i];
+        if (slot.IsActive() && slot.signalSlot < MAX_GUARDIAN_SPELLS && slot.spellSlots[slot.signalSlot])
+            signals.push_back({ i, slot.guardianGuid, slot.spellSlots[slot.signalSlot] });
+    }
+
+    return signals;
+}
+
+int8 GetSelectedCapturedGuardianSlot(Player* player)
+{
+    CapturedGuardianData* data = player->CustomData.GetDefault<CapturedGuardianData>("CapturedGuardian");
+    int8 const slot = FindTargetedGuardianSlot(player, data);
+    return slot >= 0 && data->slots[slot].IsActive() ? slot : -1;
+}
+
+bool IsCapturedGuardianSlotOccupied(Player* player, uint8 slot)
+{
+    CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian");
+    return data && slot < MAX_GUARDIAN_SLOTS && data->slots[slot].IsOccupied();
+}
+
+uint32 GetCapturedGuardianSpell(Player* player, uint8 slot, uint8 spellSlot)
+{
+    CapturedGuardianData const* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian");
+    if (!data || slot >= MAX_GUARDIAN_SLOTS || spellSlot >= MAX_GUARDIAN_SPELLS)
+        return 0;
+
+    return data->slots[slot].spellSlots[spellSlot];
+}
+
+void SetCapturedGuardianSignalSlot(Player* player, uint8 slot, uint8 spellSlot)
+{
+    CapturedGuardianData* data = player->CustomData.Get<CapturedGuardianData>("CapturedGuardian");
+    if (!data || slot >= MAX_GUARDIAN_SLOTS)
+        return;
+
+    GuardianSlotData& slotData = data->slots[slot];
+    slotData.signalSlot = spellSlot < MAX_GUARDIAN_SPELLS ? spellSlot : GUARDIAN_NO_SIGNAL_SLOT;
+    SaveGuardianSlotToDb(player, &slotData, slot);
+    SendGuardianResonance(player, slot, slotData);
+}
+
+void SendCapturedGuardianAddonMessage(Player* player, std::string const& payload)
+{
+    SendCaptureAddonMessage(player, std::string(ADDON_PREFIX) + "\t" + payload);
+}
+
+void StartCapturedGuardianCooldown(Creature* guardian, uint32 spellId, uint32 minMs)
+{
+    if (CapturedGuardianAI* ai = dynamic_cast<CapturedGuardianAI*>(guardian->AI()))
+        ai->StartSignalCooldown(spellId, minMs);
+}
+
+static GuardianSlotData* FindGuardianSlot(Unit const* unit)
+{
+    Player* owner = GetCapturedGuardianOwner(unit);
     if (!owner)
         return nullptr;
 
+    CapturedGuardianAI const* ai = static_cast<CapturedGuardianAI const*>(unit->ToCreature()->AI());
     CapturedGuardianData* data = owner->CustomData.GetDefault<CapturedGuardianData>("CapturedGuardian");
     uint8 slotIdx = ai->GetSlotIndex();
     if (slotIdx >= MAX_GUARDIAN_SLOTS)

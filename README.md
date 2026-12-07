@@ -52,6 +52,10 @@ Capture NPCs and turn them into guardian companions that follow you, fight along
 | `.capture` | Capture your targeted creature |
 | `.capture dismiss` | Dismiss your current guardian |
 | `.capture info` | Display information about your captured guardian |
+| `.capture resonance` | Show your team's resonance statuses and those on your selected enemy |
+| `.capture signal <1-8> [guardian 1-4]` | Make the spell in that slot the guardian's Signal (the targeted guardian, or the given guardian slot); `0` clears it. In the addon's guardian spellbook, right-click a spell instead |
+| `.capture signal` | Fire the Signal that is ready against your selected enemy, or the one your team is fighting (bind it to a macro) |
+| `.capture fire [guardian 1-4]` | Fire that guardian's Signal (or the first ready one) against the same enemy; several guardians can be ready at once |
 
 ## Tesseract Item
 
@@ -79,6 +83,15 @@ Edit `mod_creature_capture.conf` to customize the module:
 | `CreatureCapture.MinCreatureLevel` | 1 | Minimum creature level that can be captured |
 | `CreatureCapture.HealthPct` | 100 | Guardian health % of original creature |
 | `CreatureCapture.DamagePct` | 100 | Guardian damage % of original creature |
+| `CreatureCapture.Resonance.Enable` | 1 | Track resonance statuses built by your guardian team, and Signals |
+| `CreatureCapture.Resonance.OwnerSpellsCount` | 1 | Your own spells, swings, pets and totems count towards the team |
+| `CreatureCapture.Resonance.AoeBuildPct` | 40 | Buildup rate (%) of area spells |
+| `CreatureCapture.Resonance.MultiSchoolPct` | 60 | Buildup rate (%) per school of multi-school spells |
+| `CreatureCapture.Resonance.BossBuildPct` | 50 | Buildup rate (%) against bosses |
+| `CreatureCapture.Resonance.WindowMs` | 10000 | Time after a Signal for the next one to continue the chain |
+| `CreatureCapture.Resonance.SignalMultiplier` | 2.5 | Base Signal multiplier |
+| `CreatureCapture.Resonance.ChainStepPct` | 15 | Bonus (%) per earlier chain link |
+| `CreatureCapture.Resonance.ChainCap` | 5 | Most chain links counted for that bonus |
 
 ## How It Works
 
@@ -88,6 +101,80 @@ Edit `mod_creature_capture.conf` to customize the module:
 4. Use the **Tesseract** item to manage your guardian
 5. Your guardian **fights with you**, using its original abilities
 6. Guardian **persists** across logouts and map changes
+
+## Resonance and Signals
+
+Your guardians' spells (and yours) build **statuses** on enemies from their school, mechanic and effects: Fire builds
+Burn, Frost and slows build Chill, stuns apply Stagger, roots Pinned, knockbacks Airborne, and so on. Heals build
+Recovery on your team, shields Ward, and haste or damage buffs Fervor. Check them with `.capture resonance`.
+
+Give each guardian a **Signal**: right-click a spell in its spellbook (a star marks the Signal, and hovering it shows a
+guide to that Signal's reactions and who sets them up, Shift for all of them; right-click it again to clear), or target
+the guardian and use `.capture signal <spell slot>`. When a status that Signal reacts with is active you get a "Signal
+ready" message; press your `.capture signal` macro and that guardian steps in and casts it instantly at extra strength.
+The Signal uses up the status and leaves a new one, which another guardian's Signal can react with. Each link fired
+within the chain window makes the next one stronger, and consecutive links have to come from different guardians, so
+build a team whose Signals feed each other. Guardians never fire Signals on their own, but when choosing among their
+spells they favour ones that build a status a teammate's Signal (or their own) is waiting for. A guardian still uses its
+Signal spell in its normal rotation; firing the Signal ignores the spell's cooldown and then starts it again.
+
+| Signal | Reacts with | Reaction | Effect | Leaves |
+|---|---|---|---|---|
+| Physical | Chill | Shatter | +50% (in place of a crit) | Bleed |
+| Physical | Stagger | Crush | ignores armor | Break |
+| Physical | Distracted (taunted) | Ambush | +50% | Bleed |
+| Physical | Radiance | Nova | enemies within 8 yd take 50% as holy | Exposed |
+| Fire | Poison | Combust | enemies within 8 yd take 40%, Poisoned ones the full hit | Burn |
+| Fire | Bleed | Cauterize | your bleeds end; their remaining damage lands at once as fire | Burn |
+| Fire | Flux | Flare | +35% | Burn |
+| Frost | Burn | Thermal Shock | +75% | Chill |
+| Frost | Airborne | Flash Freeze | roots the target for 3s | Stagger |
+| Frost | Shock | Superconduct | target takes 20% more physical damage from your team for 6s | Exposed |
+| Nature | Chill | Conduct | arcs to the 2 nearest enemies for 50% | Shock |
+| Nature | Pinned | Overgrowth | thorns hit for 15% each second while the target stays rooted (5s) | Poison |
+| Nature | Airborne | Skybolt | a second strike for 50% | Shock |
+| Shadow | Terror | Nightmare | +40%, your fears on the target last 3s longer | Blight |
+| Shadow | Bleed | Hemorrhage | heals you for 30% of the hit | Blight |
+| Shadow | Radiance | Eclipse | +10% per chain link | Muted |
+| Shadow | Break | Ruin | the target receives 50% less healing for 8s | Blight |
+| Arcane | Muted | Overload | enemies within 8 yd take 40% | Flux |
+| Arcane | Break | Fracture | +50% | Exposed |
+| Arcane | any element but Break | Prismatic | uses up every element; +20% per element (up to 3) | Flux |
+| Holy | Blight | Purge | +20%, heals your team for 10% of the hit | Radiance |
+| Holy | Burn | Exorcised | holy damage over time, 60% of the hit over 6s; dispels one Magic buff | Radiance |
+| Holy | Stagger | Penance | for 4s your team's holy damage to the target also hits enemies within 10 yd for 50% | Radiance |
+| Holy | Recovery (team) | Smite | half your team's recent healing added as holy damage | Ward |
+| Heal | Break | Second Wind | for 6s your team's hits on the target heal the hitter for 10% | Recovery (team) |
+| Heal | a chain of 2+ | Encore | heals your whole team for half the heal | Ward |
+| Absorb | Ward (team) | Bulwark | the shield bursts on the enemy for half its size | Stagger |
+| Absorb | Break | Bastion | for 6s the target's hits on your team are 20% weaker | Ward (team) |
+
+**Addon:** the Creature Capture addon shows a Signal panel once a summoned guardian has a Signal. It has a Signal button
+(bind a key under Key Bindings > Creature Capture), the current chain and its time left, and the statuses on your Signal
+target and team. Each guardian with a Signal gets a button beside its frame showing its Signal spell; when that Signal
+is ready the button and frame glow and the button names the reaction, and clicking it (or its key under Key Bindings >
+Creature Capture) fires that guardian's Signal. Several guardians can be ready at once, and their Signals can be fired
+back to back. Each Signal pops up its reaction, multiplier and chain link. Hover a guardian frame to see what it
+applies, what its Signal reacts with and leaves, and whether it sets up the next guardian's Signal (Complete when its
+Signal leaves the status, Partial when only its spells build it, Broken otherwise); `/guardian chain` prints the same
+for the whole team.
+
+Enemies your team has tagged show their statuses as icons under their nameplates (turn enemy nameplates on with V): full
+colour with a timer while active, dimmed with a fill bar while building. The status a ready Signal would react with
+glows gold, and a star marks that enemy; Signals fire at your target, so target the starred enemy. Reactions pop up over
+the enemy's nameplate. Team statuses (Recovery, Ward, Fervor) show as icons under the guardian frames; hover them for
+what builds and uses each. `/guardian plates off` hides the nameplate icons. Nameplates carry no unit id in 3.3.5, so
+the addon matches them by what you target or mouse over, else by name and health: look-alike enemies with different
+statuses get no icons until you target or mouse over one, enemies beyond nameplate range get none, and addons that
+restyle nameplates may misplace them.
+
+To check addon changes without the game client, run `lua addon/tests/test_overlay.lua` (Lua 5.1, the client's
+version): it loads the addon against WoW API stubs and drives the nameplate overlay.
+
+A spell that fits several rows uses the first one listed. Exposed on the target and Fervor on your team each make a
+Signal 25% stronger; against a boss whose Break is not active a Signal does half. A boss keeps its Break when a Signal
+reacts with it, so the rest of the chain still hits at full strength. While Break is active your team's physical hits
+ignore 30% of the target's armor.
 
 ## Capture Restrictions
 

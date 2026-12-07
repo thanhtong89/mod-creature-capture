@@ -1,0 +1,17 @@
+<Bindings>
+    <Binding name="CCAPTURE_SIGNAL" header="CCAPTURE">
+        CreatureCapture_FireSignal()
+    </Binding>
+    <Binding name="CCAPTURE_SIGNAL1">
+        CreatureCapture_FireGuardianSignal(1)
+    </Binding>
+    <Binding name="CCAPTURE_SIGNAL2">
+        CreatureCapture_FireGuardianSignal(2)
+    </Binding>
+    <Binding name="CCAPTURE_SIGNAL3">
+        CreatureCapture_FireGuardianSignal(3)
+    </Binding>
+    <Binding name="CCAPTURE_SIGNAL4">
+        CreatureCapture_FireGuardianSignal(4)
+    </Binding>
+</Bindings>

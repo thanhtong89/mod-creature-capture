@@ -16,6 +16,7 @@ local function NewGuardianData()
         guardianName = "",
         archetype = 0,  -- 0=DPS, 1=Tank, 2=Healer
         spellSlots = {0, 0, 0, 0, 0, 0, 0, 0},
+        signalSlot = 0,  -- spell slot (1-8) fired as the resonance Signal, 0 = none (from RSLOT)
         hasGuardian = false,
         creatureGuid = nil,  -- hex GUID string from server, matches UnitGUID format
         curHP = 0, maxHP = 1,
@@ -41,6 +42,12 @@ end
 
 local selectedSlot = -1  -- -1 = none selected
 local guardianFrames = {}  -- forward declaration; populated after spellbook
+
+-- Shared with Resonance.lua (loaded after this file)
+CreatureCapture = CreatureCapture or {}
+CreatureCapture.MAX_SLOTS = MAX_SLOTS
+CreatureCapture.guardians = guardians
+CreatureCapture.guardianFrames = guardianFrames
 
 local ARCHETYPE_NAMES = { [0] = "DPS", [1] = "Tank", [2] = "Healer" }
 local ARCHETYPE_COLORS = {
@@ -329,8 +336,27 @@ for i = 1, NUM_SPELL_SLOTS do
     numLabel:SetText(i)
     numLabel:SetTextColor(0.7, 0.7, 0.7, 0.5)
 
+    -- Signal marker: a star below the slot holding the guardian's Signal spell; hover it for the Signal guide
+    local star = CreateFrame("Frame", nil, slotBtn)
+    star:SetWidth(14)
+    star:SetHeight(14)
+    star:SetPoint("TOP", slotBtn, "BOTTOM", 0, -2)
+    local starTex = star:CreateTexture(nil, "OVERLAY")
+    starTex:SetAllPoints()
+    starTex:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_1")
+    star:EnableMouse(true)
+    star:SetScript("OnEnter", function(self)
+        if CreatureCapture.ShowSignalGuide then
+            CreatureCapture.ShowSignalGuide(self, selectedSlot)
+        end
+    end)
+    star:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    star:Hide()
+    slotBtn.signalStar = star
+
     slotBtn:EnableMouse(true)
     slotBtn:RegisterForDrag("LeftButton")
+    slotBtn:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     -- Drop ON slot: teach a spell from cursor
     slotBtn:SetScript("OnReceiveDrag", function(self)
@@ -349,8 +375,19 @@ for i = 1, NUM_SPELL_SLOTS do
         end
     end)
 
-    -- Click: teach (cursor has spell), complete swap, or enter swap mode
+    -- Right click: make this slot the guardian's Signal, or clear it if it already is (works in combat).
+    -- Left click: teach (cursor has spell), complete swap, or enter swap mode
     slotBtn:SetScript("OnClick", function(self, button)
+        if button == "RightButton" then
+            CancelSwapMode()
+            if selectedSlot < 0 then return end
+            local d = GetSelectedData()
+            -- The server reports empty slots and spells that cannot be a Signal in chat
+            local spellSlot = (d and d.signalSlot == i) and 0 or i
+            SendChatMessage(".capture signal " .. spellSlot .. " " .. (selectedSlot + 1), "SAY")
+            return
+        end
+
         if InCombatLockdown() then return end
         local d = GetSelectedData()
         if not d then CancelSwapMode(); return end
@@ -394,6 +431,11 @@ for i = 1, NUM_SPELL_SLOTS do
             if spellId > 0 then
                 GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
                 GameTooltip:SetHyperlink("spell:" .. spellId)
+                if d.signalSlot == i then
+                    GameTooltip:AddLine("Signal spell - right-click to clear", 1, 0.82, 0)
+                else
+                    GameTooltip:AddLine("Right-click: make this the Signal", 0.6, 0.6, 0.6)
+                end
                 GameTooltip:Show()
                 xButtons[i]:Show()
             end
@@ -565,6 +607,12 @@ function RefreshSpellbook()
             btn.icon:Hide()
             btn.emptyBg:Show()
         end
+
+        if spellId > 0 and d.signalSlot == i then
+            btn.signalStar:Show()
+        else
+            btn.signalStar:Hide()
+        end
     end
 
 end
@@ -641,14 +689,6 @@ local function ParseName(payload)
     guardians[slot].guardianName = name or ""
     guardians[slot].hasGuardian = true
 
-    -- Update targeting macro (outside combat only)
-    if not InCombatLockdown() then
-        local f = guardianFrames[slot]
-        if f and guardians[slot].creatureGuid then
-            f:SetAttribute("macrotext", "/targetexact " .. (name or "Guardian"))
-        end
-    end
-
     RefreshSpellbook()
     RefreshGuardianFrames()
 end
@@ -661,16 +701,6 @@ local function ParseGuid(payload)
 
     guardians[slot].creatureGuid = guidStr or nil
     guardians[slot].hasGuardian = true
-
-    -- Update targeting macro for this frame (outside combat only)
-    if not InCombatLockdown() then
-        local f = guardianFrames[slot]
-        if f then
-            local g = guardians[slot]
-            local name = g.guardianName ~= "" and g.guardianName or "Guardian"
-            f:SetAttribute("macrotext", "/targetexact " .. name)
-        end
-    end
 
     RefreshGuardianFrames()
 end
@@ -1135,14 +1165,36 @@ local function GetHealthColor(pct)
     end
 end
 
+-- Guardian frames are secure buttons (left click runs a targeting macro), so
+-- Show/Hide/SetAttribute are blocked in combat. Defer those until combat ends.
+local secureUpdatePending = false
+
+local function UpdateSecureFrame(f, shown, macrotext)
+    if InCombatLockdown() then
+        if (f:IsShown() and true or false) ~= shown or f:GetAttribute("macrotext") ~= macrotext then
+            secureUpdatePending = true
+        end
+        return
+    end
+
+    f:SetAttribute("macrotext", macrotext)
+    if shown then
+        f:Show()
+    else
+        f:Hide()
+    end
+end
+
 function RefreshGuardianFrames()
     local targetGuid = UnitGUID("target")
     for i = 0, MAX_SLOTS - 1 do
         local g = guardians[i]
         local f = guardianFrames[i]
         if g.creatureGuid then
+            local displayName = g.guardianName ~= "" and g.guardianName or "Guardian"
+
             -- Update name
-            f.nameText:SetText(g.guardianName ~= "" and g.guardianName or "Guardian")
+            f.nameText:SetText(displayName)
 
             -- Update health bar
             local maxHP = g.maxHP > 0 and g.maxHP or 1
@@ -1181,12 +1233,12 @@ function RefreshGuardianFrames()
                 f.highlight:Hide()
             end
 
-            f:Show()
+            UpdateSecureFrame(f, true, "/targetexact " .. displayName)
         else
             f.highlight:Hide()
             f.portraitSet = false
             f.portrait:Hide()
-            f:Hide()
+            UpdateSecureFrame(f, false, "")
         end
     end
 end
@@ -1199,6 +1251,7 @@ local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("CHAT_MSG_ADDON")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
 eventFrame:RegisterEvent("PLAYER_TARGET_CHANGED")
+eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 
 eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
     if event == "CHAT_MSG_ADDON" and arg1 == "CCAPTURE" then
@@ -1225,10 +1278,18 @@ eventFrame:SetScript("OnEvent", function(self, event, arg1, arg2, ...)
             ParseBonus(msg)
         elseif msg:find("^FEEDPREVIEW") then
             ParseFeedPreview(msg)
+        elseif CreatureCapture.OnResonanceMessage then
+            CreatureCapture.OnResonanceMessage(msg)
         end
 
     elseif event == "PLAYER_TARGET_CHANGED" then
         OnTargetChanged()
+
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        if secureUpdatePending then
+            secureUpdatePending = false
+            RefreshGuardianFrames()
+        end
 
     elseif event == "PLAYER_LOGIN" then
         RestorePosition(spellbook, "spellbook")
@@ -1245,6 +1306,15 @@ end)
 SLASH_CCAPTURE1 = "/guardian"
 SLASH_CCAPTURE2 = "/ccapture"
 SlashCmdList["CCAPTURE"] = function(msg)
+    if CreatureCapture.HandleSlash and CreatureCapture.HandleSlash(msg) then
+        return
+    end
+
+    if msg == "chain" and CreatureCapture.PrintChainReadout then
+        CreatureCapture.PrintChainReadout()
+        return
+    end
+
     if spellbook:IsShown() then
         spellbook:Hide()
     else

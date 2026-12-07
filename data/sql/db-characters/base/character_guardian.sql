@@ -41,6 +41,7 @@ CREATE TABLE IF NOT EXISTS `character_guardian` (
     `bonus_res_frost` INT NOT NULL DEFAULT 0 COMMENT 'Accumulated bonus Frost resistance',
     `bonus_res_shadow` INT NOT NULL DEFAULT 0 COMMENT 'Accumulated bonus Shadow resistance',
     `bonus_res_arcane` INT NOT NULL DEFAULT 0 COMMENT 'Accumulated bonus Arcane resistance',
+    `signal_slot` TINYINT UNSIGNED NOT NULL DEFAULT 255 COMMENT 'Spell slot 0-7 fired as the resonance Signal, 255=none',
     `save_time` INT UNSIGNED NOT NULL DEFAULT 0,
     PRIMARY KEY (`id`),
     UNIQUE KEY `idx_owner_slot` (`owner`, `slot`)
@@ -81,4 +82,9 @@ PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 -- Migration: add block rating and block value columns
 SET @have_block_rating = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'character_guardian' AND COLUMN_NAME = 'bonus_block_rating');
 SET @sql = IF(@have_block_rating = 0, "ALTER TABLE `character_guardian` ADD COLUMN `bonus_block_rating` INT NOT NULL DEFAULT 0 COMMENT 'Accumulated bonus Block Rating' AFTER `bonus_expertise_rating`, ADD COLUMN `bonus_block_value` INT NOT NULL DEFAULT 0 COMMENT 'Accumulated bonus Block Value from shields' AFTER `bonus_block_rating`", 'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- Migration: add resonance Signal spell slot
+SET @have_signal_slot = (SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'character_guardian' AND COLUMN_NAME = 'signal_slot');
+SET @sql = IF(@have_signal_slot = 0, "ALTER TABLE `character_guardian` ADD COLUMN `signal_slot` TINYINT UNSIGNED NOT NULL DEFAULT 255 COMMENT 'Spell slot 0-7 fired as the resonance Signal, 255=none' AFTER `bonus_res_arcane`", 'SELECT 1');
 PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
